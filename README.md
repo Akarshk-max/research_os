@@ -21,8 +21,8 @@ No API key. Claude Code authenticates with your Claude subscription.
 | **[Claude Code](https://claude.com/claude-code)** | Optional for the UI, required for the AI features. Sign in once with `claude` — Research OS uses your existing subscription and never asks for an API key. |
 
 ```bash
-git clone https://github.com/<your-username>/research-os.git
-cd research-os
+git clone https://github.com/Akarshk-max/research_os.git
+cd research_os
 npm install
 npm run dev
 ```
