@@ -1,0 +1,1573 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lab Bench</title>
+<style>
+/* ---------------------------------------------------------------- themes */
+:root {
+  --ui-font: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  --serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+}
+
+/* Graphite (default dark) */
+[data-theme="graphite"] {
+  --ground:#0E1A1D; --panel:#152528; --panel2:#1B3034; --rule:#27454A;
+  --fg:#E3EDE9; --dim:#7C9A9B; --accent:#E0A458; --accent2:#5FB6A8;
+  --ink:#DCE9E4;            /* colour traced pen strokes are painted in */
+  --paper:transparent;
+}
+/* Blueprint */
+[data-theme="blueprint"] {
+  --ground:#0B1F3A; --panel:#102A4C; --panel2:#16375F; --rule:#2A4E7E;
+  --fg:#DCE8F7; --dim:#7C9BC0; --accent:#F2C14E; --accent2:#6FD3E8;
+  --ink:#EAF2FF; --paper:transparent;
+}
+/* Paper (light) */
+[data-theme="paper"] {
+  --ground:#EFEAE0; --panel:#F7F3EA; --panel2:#E7E0D2; --rule:#CFC4AE;
+  --fg:#2A2721; --dim:#7A7263; --accent:#B4560A; --accent2:#2E7C6C;
+  --ink:#1E2A33; --paper:transparent;
+}
+
+* { box-sizing:border-box; }
+html,body { height:100%; margin:0; }
+body {
+  font-family:var(--ui-font); background:var(--ground); color:var(--fg);
+  overflow:hidden; -webkit-font-smoothing:antialiased;
+}
+@media (prefers-reduced-motion: reduce){ *{transition:none!important;animation:none!important} }
+
+/* --------------------------------------------------------------- toolbar */
+#bar {
+  position:fixed; inset:0 0 auto 0; height:46px; z-index:30; display:flex;
+  align-items:center; gap:12px; padding:0 12px;
+  background:color-mix(in srgb, var(--panel) 88%, transparent);
+  border-bottom:1px solid var(--rule); backdrop-filter:blur(8px);
+  overflow-x:auto; overflow-y:hidden; scrollbar-width:none;
+}
+#bar::-webkit-scrollbar { display:none; }
+/* nothing in the bar may wrap or shrink — a clipped control is worse than a
+   scrolling bar, and the brand wrapping to two lines breaks the 46px height */
+#bar > * { flex:none; white-space:nowrap; }
+#bar .grow { flex:1 1 auto; min-width:0; }
+#bar .brand { font-family:var(--serif); font-size:17px; letter-spacing:-.01em; }
+#bar .sep { width:1px; height:20px; background:var(--rule); }
+#bar .grow { flex:1; }
+label.f { display:flex; align-items:center; gap:6px; font-size:10px;
+  letter-spacing:.12em; color:var(--dim); text-transform:uppercase; }
+select, button, input[type=range] { font-family:var(--ui-font); }
+select {
+  background:var(--panel2); color:var(--fg); border:1px solid var(--rule);
+  padding:4px 6px; font-size:11px; border-radius:2px;
+}
+button {
+  background:transparent; color:var(--fg); border:1px solid var(--rule);
+  padding:5px 10px; font-size:11px; letter-spacing:.06em; cursor:pointer;
+  border-radius:2px;
+}
+button:hover { background:var(--panel2); }
+button.primary { background:var(--accent); color:var(--ground); border-color:var(--accent); font-weight:600; }
+button.primary:disabled { background:var(--panel2); color:var(--dim); border-color:var(--rule); cursor:wait; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+input[type=range] { accent-color:var(--accent); width:110px; }
+
+/* ----------------------------------------------------------------- board */
+#viewport { position:fixed; inset:46px 0 0 0; overflow:hidden; cursor:grab; }
+#viewport.panning { cursor:grabbing; }
+#bg { position:absolute; inset:0; pointer-events:none; }
+#world { position:absolute; top:0; left:0; transform-origin:0 0; will-change:transform; }
+
+/* backgrounds are drawn on #bg via background-image, offset with the pan */
+[data-bg="grid"]   #bg { background-image:
+    linear-gradient(color-mix(in srgb,var(--rule) 45%,transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb,var(--rule) 45%,transparent) 1px, transparent 1px); }
+[data-bg="ruled"]  #bg { background-image:
+    linear-gradient(color-mix(in srgb,var(--rule) 55%,transparent) 1px, transparent 1px); }
+[data-bg="dots"]   #bg { background-image:
+    radial-gradient(color-mix(in srgb,var(--rule) 80%,transparent) 1.2px, transparent 1.2px); }
+[data-bg="plain"]  #bg { background-image:none; }
+
+/* ------------------------------------------------------------------ card */
+.card {
+  position:absolute; background:color-mix(in srgb, var(--panel) 92%, transparent);
+  border:1px solid var(--rule); border-radius:3px; display:flex; flex-direction:column;
+  box-shadow:0 8px 28px rgba(0,0,0,.28);
+}
+.card.sel { border-color:var(--accent); }
+.card > header {
+  display:flex; align-items:center; gap:8px; padding:6px 8px;
+  border-bottom:1px solid var(--rule); cursor:move; user-select:none; flex:none;
+}
+.card h3 {
+  margin:0; font-size:11px; font-weight:400; letter-spacing:.02em;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1;
+}
+.views { display:flex; border:1px solid var(--rule); border-radius:2px; overflow:hidden; flex:none; }
+.views button {
+  border:none; border-radius:0; padding:2px 7px; font-size:9px; letter-spacing:.1em;
+  color:var(--dim); background:transparent;
+}
+.views button[aria-pressed="true"] { background:var(--accent); color:var(--ground); }
+.card .x { border:none; padding:2px 5px; color:var(--dim); font-size:13px; line-height:1; flex:none; }
+.card .x:hover { color:var(--accent); background:transparent; }
+
+.body { position:relative; flex:1; overflow:hidden; min-height:60px; }
+
+/* Trace: PNG alpha-mask painted in the theme ink colour, paper transparent */
+.trace { position:absolute; inset:0; background-color:var(--ink);
+  -webkit-mask-size:100% 100%; mask-size:100% 100%;
+  -webkit-mask-repeat:no-repeat; mask-repeat:no-repeat; }
+
+.structure { position:absolute; inset:0; overflow:auto; padding:10px 12px; }
+.blk { display:flex; gap:10px; padding:7px 0 7px 16px; border-left:1px solid var(--rule);
+  margin-left:14px; position:relative; font-size:11px; }
+.blk .n { position:absolute; left:-30px; width:22px; text-align:right; color:var(--dim); font-size:9px; top:9px; }
+.blk .dot { position:absolute; left:-3.5px; top:11px; width:6px; height:6px; border-radius:50%; background:var(--rule); }
+.blk .ty { color:var(--accent2); font-size:9px; letter-spacing:.1em; }
+.blk .de { color:var(--dim); font-size:10px; margin-top:2px; line-height:1.5; }
+.blk .sh { color:var(--accent); font-size:10px; white-space:nowrap; margin-left:auto; }
+.sec { color:var(--dim); font-size:9px; letter-spacing:.16em; margin:16px 0 6px; }
+
+.empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  text-align:center; color:var(--dim); font-size:11px; line-height:1.7; padding:18px; }
+.grip { position:absolute; right:0; bottom:0; width:14px; height:14px; cursor:nwse-resize;
+  background:linear-gradient(135deg, transparent 50%, var(--rule) 50%); }
+
+/* typed edits */
+.editbar { position:absolute; left:0; right:0; bottom:0; display:flex; gap:5px; padding:5px;
+  background:color-mix(in srgb,var(--panel) 94%,transparent); border-top:1px solid var(--rule); }
+/* min-width:0 is load-bearing — a flex input keeps an intrinsic minimum
+   width otherwise and pushes the buttons out of the card */
+.editbar input { flex:1 1 auto; min-width:0; background:var(--panel2); color:var(--fg);
+  border:1px solid var(--rule); padding:5px 7px; font:11px var(--ui-font); border-radius:2px; }
+.editbar button { flex:none; padding:3px 9px; font-size:10px; }
+.overlays { position:absolute; left:0; right:0; bottom:0; padding:5px 7px;
+  background:linear-gradient(transparent, color-mix(in srgb,var(--ground) 82%,transparent) 40%);
+  pointer-events:none; }
+.ov { color:var(--accent); font-size:10px; line-height:1.55; }
+.stale { position:absolute; top:5px; right:5px; background:var(--accent); color:var(--ground);
+  font-size:9px; letter-spacing:.08em; padding:2px 6px; border-radius:2px; cursor:pointer; }
+
+/* crop */
+.cropwrap { position:absolute; inset:0; cursor:crosshair; }
+.cropwrap img { position:absolute; inset:0; width:100%; height:100%; object-fit:fill; opacity:.55; }
+.croprect { position:absolute; border:1px solid var(--accent);
+  box-shadow:0 0 0 9999px color-mix(in srgb, var(--ground) 72%, transparent); }
+.cropbar { position:absolute; left:0; right:0; bottom:0; display:flex; gap:6px;
+  justify-content:center; padding:6px; background:color-mix(in srgb,var(--panel) 92%,transparent);
+  border-top:1px solid var(--rule); }
+.cropbar button { padding:3px 10px; font-size:10px; }
+
+#hint { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); text-align:center;
+  color:var(--dim); pointer-events:none; z-index:5; }
+#hint .big { font-family:var(--serif); font-size:26px; color:var(--fg); margin-bottom:10px; }
+#hint p { font-size:12px; line-height:1.8; max-width:380px; margin:0 auto; }
+
+#drop { position:fixed; inset:46px 0 0 0; z-index:40; display:none;
+  background:color-mix(in srgb, var(--accent) 12%, transparent);
+  border:2px dashed var(--accent); align-items:center; justify-content:center;
+  font-size:13px; letter-spacing:.1em; color:var(--accent); }
+#drop.on { display:flex; }
+
+/* ------------------------------------------------------------ chat dock */
+#chat { position:fixed; right:0; top:46px; bottom:0; width:min(380px, 46vw); z-index:35;
+  background:color-mix(in srgb,var(--panel) 96%,transparent); border-left:1px solid var(--rule);
+  display:none; flex-direction:column; }
+#chat.on { display:flex; }
+#chat header { display:flex; align-items:center; gap:8px; padding:9px 11px;
+  border-bottom:1px solid var(--rule); flex:none; }
+#chat header .t { flex:1; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#chat header .k { font-size:9px; letter-spacing:.14em; color:var(--accent2); }
+#log { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+.msg { font-size:12px; line-height:1.65; white-space:pre-wrap; word-break:break-word; }
+.msg.u { color:var(--fg); border-left:2px solid var(--accent); padding-left:9px; }
+.msg.a { color:var(--dim); }
+.msg.a strong { color:var(--fg); font-weight:400; }
+.msg code { background:var(--panel2); padding:1px 4px; font-size:11px; }
+#composer { flex:none; border-top:1px solid var(--rule); padding:9px; display:flex; gap:7px; }
+#composer textarea { flex:1; resize:none; background:var(--panel2); color:var(--fg);
+  border:1px solid var(--rule); padding:7px 8px; font:12px/1.5 var(--ui-font); min-height:38px;
+  max-height:150px; border-radius:2px; }
+#chatEmpty { color:var(--dim); font-size:11px; line-height:1.8; padding:6px 2px; }
+
+#toast { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:50;
+  background:var(--panel2); border:1px solid var(--accent); color:var(--accent);
+  padding:8px 14px; font-size:11px; border-radius:2px; display:none; max-width:70vw; }
+#toast.on { display:block; }
+/* keep toasts centred in the board area rather than behind the chat dock */
+body.chatopen #toast { left:calc(50% - min(380px, 46vw) / 2); }
+</style>
+</head>
+<body data-theme="graphite" data-bg="grid">
+
+<div id="bar">
+  <span class="brand">Lab Bench</span>
+  <span class="sep"></span>
+  <button class="primary" id="add">+ CAPTURE</button>
+  <input type="file" id="file" accept="image/*" multiple hidden>
+  <span class="sep"></span>
+  <label class="f">Theme
+    <select id="theme">
+      <option value="graphite">Graphite</option>
+      <option value="blueprint">Blueprint</option>
+      <option value="paper">Paper</option>
+    </select>
+  </label>
+  <label class="f">Ground
+    <select id="bgsel">
+      <option value="grid">Grid</option>
+      <option value="ruled">Ruled</option>
+      <option value="dots">Dots</option>
+      <option value="plain">Plain</option>
+    </select>
+  </label>
+  <span class="sep"></span>
+  <label class="f" title="Higher = only darker strokes survive. Raise it to kill bleed-through from the previous page.">
+    Ink <input type="range" id="ink" min="2" max="60" value="34">
+    <span id="inkv" style="color:var(--fg);width:18px">34</span>
+  </label>
+  <span class="grow"></span>
+  <button id="export" title="Export the selected card — SVG from Redraw, JSON from Struct, PNG from Trace. Nothing selected exports the whole board.">EXPORT</button>
+  <button id="fit">FIT</button>
+  <button id="reset100">100%</button>
+  <span class="f" id="zoomv">100%</span>
+</div>
+
+<div id="viewport">
+  <div id="bg"></div>
+  <div id="world"></div>
+</div>
+
+<div id="hint">
+  <div class="big">Drop a notebook page.</div>
+  <p>It comes back as your own ink, on your board — drag to pan, scroll to zoom.<br>
+     Flip any card between <b>Trace</b>, <b>Redraw</b> and <b>Struct</b>.<br>
+     <span style="color:var(--accent)">✎</span> changes it by typing ·
+     <span style="color:var(--accent)">◍</span> opens a thread on that page ·
+     <span style="color:var(--accent)">⬚</span> crops.</p>
+</div>
+
+<div id="drop">RELEASE TO CAPTURE</div>
+
+<aside id="chat">
+  <header>
+    <span class="t" id="chatTitle">—</span>
+    <span class="k" id="chatKind"></span>
+    <button class="x" id="chatClose" title="Close">×</button>
+  </header>
+  <div id="log"></div>
+  <div id="composer">
+    <textarea id="ask" rows="1" placeholder="Ask about this page…  (Enter to send)"></textarea>
+    <button class="primary" id="send">SEND</button>
+  </div>
+</aside>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+
+/* =====================================================================
+   storage — window.storage in the desktop host, localStorage in a browser
+   ===================================================================== */
+const store = {
+  async get(k){
+    try {
+      if (window.storage?.get) { const r = await window.storage.get(k); return r ? r.value : null; }
+      return localStorage.getItem(k);
+    } catch (e) { console.warn("storage.get failed", e); return null; }
+  },
+  async set(k,v){
+    try {
+      if (window.storage?.set) return await window.storage.set(k,v);
+      localStorage.setItem(k,v);
+    } catch (e) {
+      console.error("storage.set failed", e);
+      toast("Couldn't save — storage is full. Delete a card or lower image size.");
+      throw e;
+    }
+  }
+};
+const KEY = "bench.board.v1";
+
+/* =====================================================================
+   ink extraction
+   ---------------------------------------------------------------------
+   Pen on ruled paper, shot with a phone. Three problems, one algorithm:
+     - uneven lighting  -> compare each pixel to a LOCAL mean, not a global cut
+     - rule lines       -> they sit close to the local mean, so they fall out
+     - page bleed-through -> lighter than real ink; `delta` is the knob that
+                             decides how much darker than its neighbourhood a
+                             pixel must be before it counts as a stroke
+   Output is an alpha mask: RGB is white, alpha = stroke strength. The card
+   paints it with the theme's ink colour via CSS mask, so re-theming is free
+   and the paper is genuinely transparent rather than "white".
+   ===================================================================== */
+const MAX_DIM = 1100;   // ink layer resolution cap (storage + memory)
+const SRC_DIM = 1100;   // retained source, so the Ink slider can re-extract
+const THUMB   = 220;
+
+function drawScaled(img, maxDim){
+  const s = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * s));
+  const h = Math.max(1, Math.round(img.height * s));
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const x = c.getContext("2d", { willReadFrequently:true });
+  x.drawImage(img, 0, 0, w, h);
+  return { canvas:c, ctx:x, w, h };
+}
+
+function extractInk(img, delta){
+  const { canvas, ctx, w, h } = drawScaled(img, MAX_DIM);
+  const src = ctx.getImageData(0, 0, w, h);
+  const d = src.data;
+
+  // luminance
+  const g = new Float32Array(w*h);
+  for (let i = 0, p = 0; i < d.length; i += 4, p++)
+    g[p] = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
+
+  // integral image -> O(1) local mean at any radius
+  const S = new Float64Array((w+1)*(h+1));
+  for (let y = 0; y < h; y++){
+    let row = 0;
+    for (let x = 0; x < w; x++){
+      row += g[y*w + x];
+      S[(y+1)*(w+1) + (x+1)] = S[y*(w+1) + (x+1)] + row;
+    }
+  }
+  // radius ~ a few stroke-widths: big enough to average paper, small enough
+  // to track the shadow gradient across the page
+  const r = Math.max(6, Math.round(Math.min(w,h) / 22));
+  const mean = (x, y) => {
+    const x0 = Math.max(0, x-r), y0 = Math.max(0, y-r);
+    const x1 = Math.min(w-1, x+r), y1 = Math.min(h-1, y+r);
+    const area = (x1-x0+1) * (y1-y0+1);
+    const s = S[(y1+1)*(w+1) + (x1+1)] - S[y0*(w+1) + (x1+1)]
+            - S[(y1+1)*(w+1) + x0]     + S[y0*(w+1) + x0];
+    return s / area;
+  };
+
+  const SPREAD = 34;              // how far past `delta` counts as fully opaque
+  const out = ctx.createImageData(w, h);
+  const o = out.data;
+  let inkPixels = 0;
+  for (let y = 0; y < h; y++){
+    for (let x = 0; x < w; x++){
+      const p = y*w + x;
+      let a = (mean(x,y) - g[p] - delta) / SPREAD;   // how much darker than local paper
+      a = a <= 0 ? 0 : (a >= 1 ? 1 : a);
+      if (a > 0){
+        a = Math.pow(a, 0.75);                       // crisp up mid strokes
+        inkPixels++;
+      }
+      o[p*4] = 255; o[p*4+1] = 255; o[p*4+2] = 255;
+      o[p*4+3] = (a * 255) | 0;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  return {
+    mask: canvas.toDataURL("image/png"),
+    w, h,
+    coverage: inkPixels / (w*h)
+  };
+}
+
+function makeThumb(img){
+  const { canvas } = drawScaled(img, THUMB);
+  return canvas.toDataURL("image/jpeg", 0.72);
+}
+
+/* Keep a downscaled copy of the original. Without it the Ink slider can only
+   remember a number — it can't actually re-threshold, and tuning is the whole
+   point of the control. JPEG at this size is ~120-200KB per card. */
+function makeSource(img){
+  const { canvas } = drawScaled(img, SRC_DIM);
+  return canvas.toDataURL("image/jpeg", 0.78);
+}
+
+function loadImage(file){
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload  = () => { URL.revokeObjectURL(url); res(im); };
+    im.onerror = () => { URL.revokeObjectURL(url); rej(new Error("Could not decode that image.")); };
+    im.src = url;
+  });
+}
+
+/* =====================================================================
+   Claude — reading structure out of a capture
+   ---------------------------------------------------------------------
+   Two things worth noting about this call:
+     - we send `source`, not the ink mask. The model reads faded pen and
+       crossings-out better with the full tonal image than with a hard mask.
+     - `source` went through a canvas on the way in, so it is always JPEG
+       regardless of what the phone produced. HEIC never reaches the API.
+   ===================================================================== */
+const MODEL = "claude-opus-5";
+
+const GRAPH_SCHEMA = {
+  type:"object",
+  properties:{
+    title:{ type:"string" },
+    kind:{ type:"string", enum:["architecture","pipeline","experiment","derivation","idea","notes"] },
+    summary:{ type:"string" },
+    blocks:{ type:"array", items:{ type:"object",
+      properties:{
+        id:{type:"string"}, name:{type:"string"},
+        type:{type:"string", enum:["input","layer","block","op","loss","output","stage","note"]},
+        detail:{type:"string"}, shape:{type:"string"}
+      },
+      required:["id","name","type","detail","shape"], additionalProperties:false } },
+    connections:{ type:"array", items:{ type:"object",
+      properties:{ from:{type:"string"}, to:{type:"string"}, label:{type:"string"} },
+      required:["from","to","label"], additionalProperties:false } },
+    params:{ type:"array", items:{ type:"object",
+      properties:{ key:{type:"string"}, value:{type:"string"} },
+      required:["key","value"], additionalProperties:false } },
+    questions:{ type:"array", items:{type:"string"} },
+    next:{ type:"array", items:{type:"string"} }
+  },
+  required:["title","kind","summary","blocks","connections","params","questions","next"],
+  additionalProperties:false
+};
+
+const READ_PROMPT =
+`This is a photograph of someone's handwritten research notes — usually about
+machine learning. Read it and return the structure it describes.
+
+Rules:
+- Transcribe what is actually on the page. Do not invent layers, parameters or
+  conclusions that aren't written down.
+- Every arrow in the sketch becomes a connection. Leave "label" empty for a
+  plain sequential arrow; fill it for skip/residual/attention/etc.
+- "blocks" covers boxes, labelled regions, and standalone written claims. Use
+  type "note" for prose that isn't part of the diagram.
+- If handwriting is ambiguous, put your best reading in the block and record
+  the uncertainty in "questions".
+- "questions" should also capture things the notes explicitly wonder about —
+  the author writing "so are these stored?" is a question.
+- Be terse. "detail" is one short line.`;
+
+/* Turn a fetch failure into something a human can act on. The original build
+   collapsed every error into "try a clearer shot", which sends you off
+   re-photographing a whiteboard because of a rate limit. */
+async function apiError(res){
+  let detail = `HTTP ${res.status}`;
+  try { const e = await res.json(); detail = e?.error?.message || detail; } catch {}
+  if (res.status === 401 || res.status === 403)
+    return new Error("No API access from here — open this inside the Claude desktop app.");
+  if (res.status === 429) return new Error("Rate limited. Wait a moment and retry.");
+  if (res.status === 529) return new Error("API overloaded. Retry shortly.");
+  if (res.status === 413) return new Error("Image too large for one request.");
+  return new Error(detail);
+}
+
+/* Schema-constrained call. The response is validated server-side against the
+   schema, so JSON.parse cannot fail — no fence-stripping, no repair pass. */
+async function structuredMessage({ system, messages, schema, max_tokens = 8000 }){
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({
+      model: MODEL, max_tokens, system,
+      output_config: { format: { type:"json_schema", schema } },
+      messages
+    })
+  });
+  if (!res.ok) throw await apiError(res);
+
+  const json = await res.json();
+  if (json.stop_reason === "refusal") throw new Error("The model declined this request.");
+  if (json.stop_reason === "max_tokens")
+    throw new Error("Ran out of output room — the page is very dense.");
+
+  const text = (json.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+  if (!text) throw new Error("Empty response.");
+  return JSON.parse(text);
+}
+
+function readStructure(card){
+  const b64 = (card.source || card.thumb).split(",")[1];
+  return structuredMessage({
+    schema: GRAPH_SCHEMA,
+    messages: [{ role:"user", content:[
+      { type:"image", source:{ type:"base64", media_type:"image/jpeg", data:b64 } },
+      { type:"text", text: READ_PROMPT }
+    ]}]
+  });
+}
+
+/* ------------------------------------------------------------ typed edits */
+function editGraph(card, instruction){
+  const b64 = (card.source || card.thumb).split(",")[1];
+  return structuredMessage({
+    schema: GRAPH_SCHEMA,
+    system: `You maintain a structured record extracted from a page of handwritten
+research notes. The user will describe a change. Apply exactly that change and
+return the COMPLETE updated record — every field, not a diff.
+
+Rules:
+- Change only what was asked. Leave every other block, edge, parameter and
+  question exactly as it was, including ids.
+- Keep block ids stable so existing references stay valid. New blocks get new
+  ids that don't collide.
+- If the instruction refers to blocks by position ("block 2"), that means the
+  2nd entry in the blocks array, 1-indexed.
+- If the instruction is ambiguous or refers to something not present, make the
+  most reasonable interpretation and record what you assumed in "questions".`,
+    messages: [{ role:"user", content:[
+      { type:"image", source:{ type:"base64", media_type:"image/jpeg", data:b64 } },
+      { type:"text", text:
+        `Current record:\n${JSON.stringify(card.graph, null, 1)}\n\n`
+      + `Change requested: ${instruction}` }
+    ]}]
+  });
+}
+
+/* =====================================================================
+   chat — one thread per card
+   ---------------------------------------------------------------------
+   The thread already knows what it's looking at: the page image goes in on
+   the first turn, and the extracted graph (if any) rides in the system
+   prompt. So "why would the KV cache blow up here" resolves against the
+   page you drew it on, with no re-explaining.
+   Streamed, because a dense page can take 30s and a frozen panel reads as
+   a hang.
+   ===================================================================== */
+function threadSystem(card){
+  let s = `You are a research collaborator embedded in the user's lab notebook.
+You are looking at ONE page of their handwritten notes, titled "${card.title}".
+Answer against what is actually on that page. If the page is ambiguous or the
+answer depends on something not written down, say so plainly rather than
+inventing detail. Be concise and concrete — this is a working notebook, not a
+tutorial. Prefer short paragraphs over bullet lists.`;
+  if (card.graph){
+    s += `\n\nStructure already extracted from this page (JSON):\n`
+       + JSON.stringify(card.graph, null, 1);
+  }
+  return s;
+}
+
+/* Streamed Messages call. onText fires per delta; resolves with the full text. */
+async function streamMessage({ system, messages, max_tokens = 4000, onText }){
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ model: MODEL, max_tokens, system, messages, stream: true })
+  });
+
+  if (!res.ok) throw await apiError(res);
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "", out = "", stop = null;
+
+  while (true){
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream:true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0){
+      const frame = buf.slice(0, i); buf = buf.slice(i + 2);
+      for (const line of frame.split("\n")){
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        let ev; try { ev = JSON.parse(raw); } catch { continue; }
+        if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta"){
+          out += ev.delta.text;
+          onText?.(ev.delta.text);
+        } else if (ev.type === "message_delta" && ev.delta?.stop_reason){
+          stop = ev.delta.stop_reason;
+        } else if (ev.type === "error"){
+          throw new Error(ev.error?.message || "Stream error.");
+        }
+      }
+    }
+  }
+  if (stop === "refusal") throw new Error("The model declined to answer that.");
+  return out;
+}
+
+/* =====================================================================
+   Redraw — Claude re-draws the page as SVG
+   ---------------------------------------------------------------------
+   Not boxes-and-arrows. Arbitrary paths, so a cloud, a squiggle, a face or
+   a bent arrow all survive. Strokes are painted in theme variables, so a
+   redraw re-inks with the board like a trace does.
+   ===================================================================== */
+const REDRAW_PROMPT =
+`Look at this photograph of handwritten notes and RE-DRAW it as a single clean
+SVG. This is illustration, not diagramming — reproduce what is actually on the
+page, whatever shape it takes.
+
+Hard requirements:
+- Output ONLY the SVG. No markdown fence, no commentary, no explanation.
+- Root must be <svg viewBox="0 0 W H"> with no width/height attributes.
+- Colours: use ONLY var(--ink) for normal strokes and text, var(--accent) for
+  emphasis, and var(--accent2) for secondary labels. Never a literal colour.
+  Backgrounds stay transparent — do not paint a page rectangle.
+- No <script>, <style>, <image>, <use>, <foreignObject>, or href of any kind.
+
+Drawing guidance:
+- Preserve the page's actual layout — if something is in the top-left corner,
+  draw it in the top-left corner.
+- Keep every shape the author drew: boxes, ovals, brackets, arrows (including
+  the bent and doubled-back ones), underlines, circled words, crossings-out,
+  marginal squiggles, dashes.
+- Transcribe handwritten text as <text>, at roughly the size and position it
+  appears. Keep the author's wording and their abbreviations.
+- Draw with a hand-made feel: stroke-linecap="round", slightly uneven paths
+  (use C/Q curves rather than perfectly straight lines), stroke-width varying
+  around 2, occasional overshoot at corners. It should look drawn, not printed.
+- Do not tidy the content. If the notes are messy or incomplete, the redraw is
+  messy and incomplete in the same places.`;
+
+/* Model output goes into the DOM, so it is parsed and rebuilt against an
+   allow-list rather than trusted. Anything unlisted is dropped silently. */
+const SVG_TAGS = new Set(["svg","g","path","rect","circle","ellipse","line","polyline",
+  "polygon","text","tspan","defs","marker","lineargradient","radialgradient","stop",
+  "title","desc"]);
+const SVG_ATTRS = new Set(["d","x","y","x1","y1","x2","y2","cx","cy","r","rx","ry",
+  "width","height","points","fill","stroke","stroke-width","stroke-linecap",
+  "stroke-linejoin","stroke-dasharray","stroke-opacity","fill-opacity","opacity",
+  "transform","viewbox","font-size","font-family","font-style","font-weight",
+  "text-anchor","dominant-baseline","letter-spacing","offset","stop-color",
+  "stop-opacity","id","marker-end","marker-start","orient","refx","refy",
+  "markerwidth","markerheight","markerunits","gradientunits","preserveaspectratio"]);
+
+function sanitizeSvg(str){
+  const m = str.match(/<svg[\s\S]*<\/svg>/i);
+  if (!m) throw new Error("No SVG in the response.");
+  const doc = new DOMParser().parseFromString(m[0], "image/svg+xml");
+  if (doc.querySelector("parsererror")) throw new Error("Malformed SVG.");
+  const root = doc.documentElement;
+
+  (function scrub(node){
+    for (const child of [...node.children]){
+      if (!SVG_TAGS.has(child.tagName.toLowerCase())){ child.remove(); continue; }
+      for (const attr of [...child.attributes]){
+        const n = attr.name.toLowerCase();
+        // drop event handlers, href in every spelling, and anything unlisted
+        if (n.startsWith("on") || n.includes("href") || !SVG_ATTRS.has(n))
+          child.removeAttribute(attr.name);
+        else if (/url\s*\(|javascript:/i.test(attr.value))
+          child.removeAttribute(attr.name);
+      }
+      scrub(child);
+    }
+  })(root);
+
+  for (const attr of [...root.attributes])
+    if (!SVG_ATTRS.has(attr.name.toLowerCase()) && attr.name.toLowerCase() !== "xmlns")
+      root.removeAttribute(attr.name);
+
+  if (!root.getAttribute("viewBox")) throw new Error("SVG has no viewBox.");
+  root.removeAttribute("width"); root.removeAttribute("height");
+  root.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  return root;
+}
+
+async function generateRedraw(card){
+  const b64 = (card.source || card.thumb).split(",")[1];
+  const svg = await streamMessage({
+    system: "You are a precise technical illustrator. You output raw SVG and nothing else.",
+    max_tokens: 16000,
+    messages: [{ role:"user", content:[
+      { type:"image", source:{ type:"base64", media_type:"image/jpeg", data:b64 } },
+      { type:"text", text: REDRAW_PROMPT }
+    ]}]
+  });
+  sanitizeSvg(svg);            // validate now so a bad draw never reaches storage
+  return svg;
+}
+
+let chatCardId = null;
+
+function openChat(card){
+  chatCardId = card.id;
+  card.thread = card.thread || [];
+  document.getElementById("chat").classList.add("on");
+  document.body.classList.add("chatopen");
+  document.getElementById("chatTitle").textContent = card.title;
+  document.getElementById("chatKind").textContent =
+    card.graph?.kind ? card.graph.kind.toUpperCase() : "";
+  renderLog();
+  document.getElementById("ask").focus();
+}
+
+function closeChat(){
+  chatCardId = null;
+  document.getElementById("chat").classList.remove("on");
+  document.body.classList.remove("chatopen");
+  render();
+}
+
+function renderLog(){
+  const log = document.getElementById("log");
+  const card = board.cards.find(c => c.id === chatCardId);
+  log.innerHTML = "";
+  if (!card) return;
+
+  if (!card.thread.length){
+    const e = document.createElement("div");
+    e.id = "chatEmpty";
+    e.textContent = card.graph
+      ? "This thread can see the page and the structure read from it. Ask away."
+      : "This thread can see the page image. Read the structure first if you want it to reason about specific blocks.";
+    log.appendChild(e);
+  }
+
+  for (const m of card.thread){
+    const d = document.createElement("div");
+    d.className = "msg " + (m.role === "user" ? "u" : "a");
+    d.textContent = m.text;
+    log.appendChild(d);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+async function sendChat(){
+  const card = board.cards.find(c => c.id === chatCardId);
+  const ta = document.getElementById("ask");
+  const text = ta.value.trim();
+  if (!card || !text || card.chatBusy) return;
+
+  ta.value = "";
+  card.thread.push({ role:"user", text });
+  card.chatBusy = true;
+  renderLog(); save();
+
+  // live-updating assistant bubble
+  const log = document.getElementById("log");
+  const bubble = document.createElement("div");
+  bubble.className = "msg a";
+  bubble.textContent = "…";
+  log.appendChild(bubble);
+  log.scrollTop = log.scrollHeight;
+
+  // Failed turns are shown to the user but never replayed to the model —
+  // otherwise a couple of rate-limit errors become permanent context.
+  const history = card.thread.filter(m => !m.error);
+
+  // first user turn carries the image; later turns are text only
+  const api = history.map((m, i) => {
+    if (i === 0 && m.role === "user" && card.source){
+      return { role:"user", content:[
+        { type:"image", source:{ type:"base64", media_type:"image/jpeg",
+                                 data: card.source.split(",")[1] } },
+        { type:"text", text: m.text }
+      ]};
+    }
+    return { role: m.role, content: m.text };
+  });
+
+  let acc = "";
+  try {
+    await streamMessage({
+      system: threadSystem(card),
+      messages: api,
+      onText: (t) => {
+        acc += t;
+        bubble.textContent = acc;
+        log.scrollTop = log.scrollHeight;
+      }
+    });
+    card.thread.push({ role:"assistant", text: acc || "(empty response)" });
+  } catch (e) {
+    console.error(e);
+    // don't strand the user turn in the thread with no reply
+    card.thread.push({ role:"assistant", error:true,
+                       text: "⚠ " + (e.message || "Request failed.") });
+    toast(e.message || "Chat failed.");
+  } finally {
+    card.chatBusy = false;
+    renderLog(); save();
+  }
+}
+
+/* =====================================================================
+   board state
+   ---------------------------------------------------------------------
+   One record per capture. Three renderers read from it; nothing is lost by
+   toggling `view`, because the views are projections, not conversions.
+   ===================================================================== */
+let board = { cards: [], cam:{ x:60, y:60, z:1 } };
+let selected = null;
+let saveTimer = null;
+
+/* Each card carries a source JPEG + an ink mask PNG, so a board is heavy.
+   localStorage gives ~5MB; warn well before we hit the wall rather than
+   letting a save fail silently and lose the last edit. */
+const SIZE_WARN = 3_600_000;
+let warnedSize = false;
+
+function save(){
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    // transient UI flags must not survive a reload — a board that comes back
+    // stuck in crop mode, or claiming it's mid-read, is worse than useless
+    const TRANSIENT = new Set(["cropping","cropSel","reading","chatBusy","drawing","editing"]);
+    const payload = JSON.stringify(board, (k,v) => TRANSIENT.has(k) ? undefined : v);
+    if (payload.length > SIZE_WARN && !warnedSize){
+      warnedSize = true;
+      toast(`Board is ${(payload.length/1e6).toFixed(1)}MB — close to the storage limit. `
+          + `Delete a card, or we move to a real backend.`);
+    }
+    try { await store.set(KEY, payload); } catch(e){ /* toast already shown */ }
+  }, 250);
+}
+
+async function load(){
+  const raw = await store.get(KEY);
+  if (!raw) return;
+  try {
+    const b = JSON.parse(raw);
+    if (b && Array.isArray(b.cards)) board = b;
+  } catch(e){ console.warn("bad saved board", e); }
+}
+
+function uid(){ return "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+
+/* ------------------------------------------------------------ ingest */
+async function ingest(file){
+  if (!file || !file.type.startsWith("image/")) { toast("That isn't an image."); return; }
+  const btn = document.getElementById("add");
+  btn.disabled = true; btn.textContent = "READING…";
+  try {
+    const img   = await loadImage(file);
+    const delta = +document.getElementById("ink").value;
+    const ink   = extractInk(img, delta);
+
+    // place the new card near the middle of what you're currently looking at
+    const vp = document.getElementById("viewport").getBoundingClientRect();
+    const cx = (vp.width/2  - board.cam.x) / board.cam.z;
+    const cy = (vp.height/2 - board.cam.y) / board.cam.z;
+
+    const aspect = ink.h / ink.w;
+    const w = 340;
+    const card = {
+      id: uid(),
+      title: file.name.replace(/\.[^.]+$/, "").slice(0, 48) || "capture",
+      x: Math.round(cx - w/2 + (board.cards.length % 5) * 18),
+      y: Math.round(cy - (w*aspect)/2 + (board.cards.length % 5) * 18),
+      w, h: Math.round(w * aspect) + 29,
+      view: "trace",
+      ink,                       // { mask, w, h, coverage }
+      inkDelta: delta,
+      source: makeSource(img),   // lets the Ink slider re-threshold later
+      thumb: makeThumb(img),
+      graph: null,               // filled by Structure/Redraw once the API is wired
+      overlays: [],
+      createdAt: new Date().toISOString()
+    };
+    board.cards.push(card);
+    selected = card.id;
+    render(); save();
+
+    if (ink.coverage < 0.004)
+      toast("Very little ink found — lower the Ink slider.");
+    else if (ink.coverage > 0.20)
+      toast("Lots of ink found — raise the Ink slider to drop bleed-through.");
+  } catch (e) {
+    console.error(e);
+    toast(e.message || "Couldn't read that image.");
+  } finally {
+    btn.disabled = false; btn.textContent = "+ CAPTURE";
+  }
+}
+
+/* Re-threshold the selected card live as the Ink slider moves.
+   Debounced, and guarded so overlapping runs can't land out of order. */
+let reTimer = null, reSeq = 0;
+function reExtract(card, delta){
+  if (!card.source) return;                    // captured before sources were kept
+  clearTimeout(reTimer);
+  const seq = ++reSeq;
+  reTimer = setTimeout(async () => {
+    try {
+      const img = new Image();
+      img.src = card.source;
+      await img.decode();
+      const ink = extractInk(img, delta);
+      if (seq !== reSeq) return;               // a newer slider position won
+      card.ink = ink;
+      card.inkDelta = delta;
+      if (card.view === "trace") render();
+      save();
+    } catch (e) { console.warn("re-extract failed", e); }
+  }, 180);
+}
+
+/* =====================================================================
+   render
+   ===================================================================== */
+const world = document.getElementById("world");
+const viewport = document.getElementById("viewport");
+
+function applyCam(){
+  const { x, y, z } = board.cam;
+  world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+  const bg = document.getElementById("bg");
+  const step = 22 * z;
+  bg.style.backgroundSize = `${step}px ${step}px`;
+  bg.style.backgroundPosition = `${x}px ${y}px`;
+  document.getElementById("zoomv").textContent = Math.round(z*100) + "%";
+}
+
+function render(){
+  // a thread whose card was deleted must not linger open
+  if (chatCardId && !board.cards.some(c => c.id === chatCardId)){
+    chatCardId = null;
+    document.getElementById("chat").classList.remove("on");
+    document.body.classList.remove("chatopen");
+  }
+  world.innerHTML = "";
+  for (const c of board.cards) world.appendChild(cardEl(c));
+  document.getElementById("hint").style.display = board.cards.length ? "none" : "";
+  applyCam();
+}
+
+function cardEl(c){
+  const el = document.createElement("div");
+  el.className = "card" + (selected === c.id ? " sel" : "");
+  el.style.cssText = `left:${c.x}px; top:${c.y}px; width:${c.w}px; height:${c.h}px;`;
+  el.dataset.id = c.id;
+
+  const head = document.createElement("header");
+  const h3 = document.createElement("h3");
+  h3.textContent = c.title;
+  h3.title = "Double-click to rename";
+  h3.ondblclick = (ev) => {
+    ev.stopPropagation();
+    const t = prompt("Card title", c.title);
+    if (t !== null) { c.title = t.trim() || c.title; render(); save(); }
+  };
+
+  const views = document.createElement("div");
+  views.className = "views";
+  for (const [key, label] of [["trace","TRACE"],["redraw","REDRAW"],["structure","STRUCT"]]) {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(c.view === key));
+    b.onclick = (ev) => { ev.stopPropagation(); c.view = key; render(); save(); };
+    views.appendChild(b);
+  }
+
+  const edit = document.createElement("button");
+  edit.className = "x"; edit.textContent = "✎";
+  edit.title = "Change this by typing";
+  edit.onclick = (ev) => {
+    ev.stopPropagation();
+    selected = c.id; c.editing = !c.editing; render();
+  };
+
+  const chat = document.createElement("button");
+  chat.className = "x";
+  chat.textContent = "◍";
+  const n = (c.thread || []).filter(m => m.role === "user").length;
+  chat.title = n ? `Thread — ${n} question${n>1?"s":""}` : "Open a thread on this page";
+  if (n) chat.style.color = "var(--accent)";
+  chat.onclick = (ev) => { ev.stopPropagation(); selected = c.id; openChat(c); render(); };
+
+  const crop = document.createElement("button");
+  crop.className = "x"; crop.textContent = "⬚"; crop.title = "Crop — trim the thumb, the desk, the page edge";
+  crop.onclick = (ev) => {
+    ev.stopPropagation();
+    c.cropping = !c.cropping;
+    if (c.cropping) selected = c.id;
+    render();
+  };
+
+  const x = document.createElement("button");
+  x.className = "x"; x.textContent = "×"; x.title = "Delete card";
+  x.onclick = (ev) => {
+    ev.stopPropagation();
+    if (!confirm(`Delete "${c.title}"? This can't be undone.`)) return;
+    board.cards = board.cards.filter(k => k.id !== c.id);
+    render(); save();
+  };
+
+  head.append(h3, views, edit, chat, crop, x);
+
+  const body = document.createElement("div");
+  body.className = "body";
+  body.appendChild(renderView(c));
+
+  const grip = document.createElement("div");
+  grip.className = "grip";
+  grip.onpointerdown = (ev) => startResize(ev, c, el);
+
+  el.append(head, body, grip);
+  head.onpointerdown = (ev) => startDrag(ev, c, el);
+  el.onpointerdown = () => {
+    if (selected === c.id) return;
+    selected = c.id;
+    // the Ink slider always shows the threshold of whatever is selected
+    if (c.inkDelta != null){
+      document.getElementById("ink").value = c.inkDelta;
+      document.getElementById("inkv").textContent = c.inkDelta;
+    }
+    render();
+  };
+  return el;
+}
+
+function renderView(c){
+  if (c.cropping) return cropView(c);
+  const inner =
+      c.view === "trace"     ? traceView(c)
+    : c.view === "structure" ? structureView(c)
+    :                          redrawView(c);
+  if (!c.editing) return inner;
+
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;inset:0";
+  host.appendChild(inner);
+  host.appendChild(editBar(c));
+  return host;
+}
+
+function editBar(c){
+  const bar = document.createElement("div");
+  bar.className = "editbar";
+  const inp = document.createElement("input");
+  inp.placeholder = "make the residual go from block 2 to block 5…";
+  inp.onpointerdown = (e) => e.stopPropagation();
+
+  const go = document.createElement("button");
+  go.className = "primary"; go.textContent = "APPLY";
+
+  const run = async (ev) => {
+    ev?.stopPropagation();
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.disabled = go.disabled = true;
+    go.textContent = "…";
+    try { await applyEdit(c, text); }
+    finally { c.editing = false; render(); save(); }
+  };
+  go.onclick = run;
+  inp.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") run(e);
+    if (e.key === "Escape"){ c.editing = false; render(); }
+  };
+
+  const x = document.createElement("button");
+  x.textContent = "✕";
+  x.onclick = (e) => { e.stopPropagation(); c.editing = false; render(); };
+
+  bar.append(inp, go, x);
+  setTimeout(() => inp.focus(), 0);
+  return bar;
+}
+
+async function applyEdit(card, instruction){
+  card.overlays = card.overlays || [];
+  if (!card.graph){
+    // nothing to mutate yet — keep it as a note rather than silently no-op
+    card.overlays.push({ text: instruction, at: new Date().toISOString() });
+    toast("Noted. Read the structure first for edits that change the diagram.");
+    return;
+  }
+  try {
+    const next = await editGraph(card, instruction);
+    card.graph = next;
+    card.overlays.push({ text: instruction, at: new Date().toISOString() });
+    // an existing redraw now shows the old wiring — flag it rather than
+    // silently discarding work the user paid for
+    if (card.redraw) card.redrawStale = true;
+    toast("Applied.");
+  } catch (e) {
+    console.error(e);
+    toast(e.message || "Edit failed.");
+  }
+}
+
+/* ------------------------------------------------------------- cropping
+   Works on `source`, the retained JPEG, and re-derives everything from it:
+   ink mask, thumbnail, card aspect. Drag a box, Apply. Cancel leaves the
+   original untouched — the crop is destructive once applied, which is why
+   it asks nothing and does nothing until you press the button. */
+function cropView(c){
+  const wrap = document.createElement("div");
+  wrap.className = "cropwrap";
+
+  const im = document.createElement("img");
+  im.src = c.source || c.thumb;
+  wrap.appendChild(im);
+
+  const rect = document.createElement("div");
+  rect.className = "croprect";
+  const sel = c.cropSel || { x:0.06, y:0.06, w:0.88, h:0.88 };
+  const paint = () => {
+    rect.style.left   = (sel.x*100) + "%";
+    rect.style.top    = (sel.y*100) + "%";
+    rect.style.width  = (sel.w*100) + "%";
+    rect.style.height = (sel.h*100) + "%";
+  };
+  paint();
+  wrap.appendChild(rect);
+
+  wrap.onpointerdown = (ev) => {
+    if (ev.target.closest(".cropbar")) return;
+    ev.stopPropagation(); ev.preventDefault();
+    const r = wrap.getBoundingClientRect();
+    const ax = (ev.clientX - r.left) / r.width, ay = (ev.clientY - r.top) / r.height;
+    wrap.setPointerCapture(ev.pointerId);
+    const move = (e) => {
+      const bx = (e.clientX - r.left) / r.width, by = (e.clientY - r.top) / r.height;
+      sel.x = Math.max(0, Math.min(ax, bx));
+      sel.y = Math.max(0, Math.min(ay, by));
+      sel.w = Math.min(1 - sel.x, Math.abs(bx - ax));
+      sel.h = Math.min(1 - sel.y, Math.abs(by - ay));
+      paint();
+    };
+    const up = () => {
+      wrap.removeEventListener("pointermove", move);
+      wrap.removeEventListener("pointerup", up);
+      c.cropSel = sel;
+    };
+    wrap.addEventListener("pointermove", move);
+    wrap.addEventListener("pointerup", up);
+  };
+
+  const bar = document.createElement("div");
+  bar.className = "cropbar";
+  const apply = document.createElement("button");
+  apply.className = "primary"; apply.textContent = "APPLY";
+  apply.onclick = async (ev) => { ev.stopPropagation(); await applyCrop(c, sel); };
+  const cancel = document.createElement("button");
+  cancel.textContent = "CANCEL";
+  cancel.onclick = (ev) => { ev.stopPropagation(); c.cropping = false; c.cropSel = null; render(); };
+  bar.append(apply, cancel);
+  wrap.appendChild(bar);
+  return wrap;
+}
+
+async function applyCrop(c, sel){
+  if (sel.w < 0.04 || sel.h < 0.04){ toast("Crop box is too small."); return; }
+  try {
+    const img = new Image();
+    img.src = c.source || c.thumb;
+    await img.decode();
+
+    const sx = Math.round(sel.x * img.width),  sy = Math.round(sel.y * img.height);
+    const sw = Math.round(sel.w * img.width),  sh = Math.round(sel.h * img.height);
+    const cv = document.createElement("canvas");
+    cv.width = sw; cv.height = sh;
+    cv.getContext("2d").drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    const cropped = new Image();
+    cropped.src = cv.toDataURL("image/jpeg", 0.82);
+    await cropped.decode();
+
+    c.source = makeSource(cropped);
+    c.thumb  = makeThumb(cropped);
+    c.ink    = extractInk(cropped, c.inkDelta ?? 34);
+    c.h      = Math.round(c.w * (c.ink.h / c.ink.w)) + 29;
+    c.cropping = false; c.cropSel = null;
+    render(); save();
+  } catch (e) {
+    console.error(e);
+    toast("Crop failed.");
+    c.cropping = false; render();
+  }
+}
+
+function traceView(c){
+  const wrap = document.createElement("div");
+  wrap.style.cssText = "position:absolute;inset:0";
+  const d = document.createElement("div");
+  d.className = "trace";
+  d.style.webkitMaskImage = `url(${c.ink.mask})`;
+  d.style.maskImage = `url(${c.ink.mask})`;
+  wrap.appendChild(d);
+  const ov = overlayLayer(c);
+  if (ov) wrap.appendChild(ov);
+  return wrap;
+}
+
+/* Typed edits never repaint your ink. On a traced card they land here — as
+   margin notes over your own strokes, the way you'd annotate the page itself.
+   The underlying graph still updated, so Redraw shows the change properly. */
+function overlayLayer(c){
+  if (!c.overlays?.length) return null;
+  const box = document.createElement("div");
+  box.className = "overlays";
+  for (const o of c.overlays.slice(-4)){
+    const line = document.createElement("div");
+    line.className = "ov";
+    line.textContent = "✎ " + o.text;
+    box.appendChild(line);
+  }
+  return box;
+}
+
+function structureView(c){
+  const d = document.createElement("div");
+  d.className = "structure";
+
+  if (c.reading){
+    d.innerHTML = `<div class="empty">Reading the page…</div>`;
+    return d;
+  }
+
+  if (!c.graph){
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.innerHTML = `<div>Nothing read yet.<div style="margin-top:12px"></div></div>`;
+    const b = document.createElement("button");
+    b.textContent = "READ STRUCTURE";
+    b.onclick = async (ev) => {
+      ev.stopPropagation();
+      c.reading = true; render();
+      try {
+        c.graph = await readStructure(c);
+        if (c.graph.title && /^capture$|^img|^photo|^\d/i.test(c.title)) c.title = c.graph.title;
+      } catch (err) {
+        console.error(err);
+        toast(err.message || "Couldn't read that page.");
+      } finally {
+        c.reading = false; render(); save();
+      }
+    };
+    e.querySelector("div").appendChild(b);
+    d.appendChild(e);
+    return d;
+  }
+
+  const g = c.graph;
+  if (g.summary)
+    d.insertAdjacentHTML("beforeend", `<div class="de" style="margin-bottom:6px">${esc(g.summary)}</div>`);
+
+  const byId = new Map((g.blocks||[]).map((b,i) => [b.id, i+1]));
+  (g.blocks || []).forEach((b, i) => {
+    const r = document.createElement("div");
+    r.className = "blk";
+    r.innerHTML =
+      `<span class="n">${String(i+1).padStart(2,"0")}</span><span class="dot"></span>
+       <div style="flex:1">
+         <div>${esc(b.name || "")} <span class="ty">${esc(b.type || "")}</span></div>
+         ${b.detail ? `<div class="de">${esc(b.detail)}</div>` : ""}
+       </div>
+       ${b.shape ? `<span class="sh">${esc(b.shape)}</span>` : ""}`;
+    d.appendChild(r);
+  });
+
+  /* Every edge is shown, not only the labelled ones. A stack that hides
+     sequential arrows silently lies about anything that branches. */
+  const edges = g.connections || [];
+  if (edges.length){
+    d.insertAdjacentHTML("beforeend", `<div class="sec">EDGES</div>`);
+    edges.forEach(e => {
+      const a = byId.get(e.from), b = byId.get(e.to);
+      const num = (n, id) => n ? String(n).padStart(2,"0") : esc(id);
+      d.insertAdjacentHTML("beforeend",
+        `<div class="de">${num(a,e.from)} → ${num(b,e.to)}` +
+        (e.label && e.label.trim() ? ` <span class="ty">${esc(e.label)}</span>` : "") + `</div>`);
+    });
+  }
+
+  for (const [key, label] of [["params","PARAMETERS"],["questions","OPEN QUESTIONS"],["next","NEXT"]]){
+    const list = g[key] || [];
+    if (!list.length) continue;
+    d.insertAdjacentHTML("beforeend", `<div class="sec">${label}</div>`);
+    list.forEach(v => {
+      if (key === "params")
+        d.insertAdjacentHTML("beforeend",
+          `<div class="de" style="display:flex;justify-content:space-between;gap:10px">
+             <span>${esc(v.key)}</span><span class="sh">${esc(v.value)}</span></div>`);
+      else
+        d.insertAdjacentHTML("beforeend",
+          `<div class="de"><span class="${key==="next"?"ty":"sh"}">${key==="next"?"→":"?"}</span> ${esc(v)}</div>`);
+    });
+  }
+  return d;
+}
+
+function redrawView(c){
+  if (c.drawing){
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = "Re-drawing the page…";
+    return d;
+  }
+
+  if (c.redraw){
+    const box = document.createElement("div");
+    box.style.cssText = "position:absolute;inset:0;padding:6px";
+    try {
+      const svg = sanitizeSvg(c.redraw);
+      svg.style.cssText = "width:100%;height:100%;display:block";
+      box.appendChild(svg);
+    } catch (e) {
+      box.className = "empty";
+      box.textContent = "Stored redraw is unreadable — regenerate it.";
+      return box;
+    }
+    if (c.redrawStale){
+      const s = document.createElement("div");
+      s.className = "stale";
+      s.textContent = "STALE — REDRAW";
+      s.title = "The structure changed after this was drawn";
+      s.onclick = async (ev) => {
+        ev.stopPropagation();
+        c.drawing = true; render();
+        try { c.redraw = await generateRedraw(c); c.redrawStale = false; }
+        catch (err){ toast(err.message || "Redraw failed."); }
+        finally { c.drawing = false; render(); save(); }
+      };
+      box.appendChild(s);
+    }
+    const ov = overlayLayer(c);
+    if (ov) box.appendChild(ov);
+    return box;
+  }
+
+  const d = document.createElement("div");
+  d.className = "empty";
+  d.innerHTML = `<div>Not drawn yet.<div style="margin-top:12px"></div></div>`;
+  const b = document.createElement("button");
+  b.textContent = "REDRAW PAGE";
+  b.onclick = async (ev) => {
+    ev.stopPropagation();
+    c.drawing = true; render();
+    try {
+      c.redraw = await generateRedraw(c);
+    } catch (err) {
+      console.error(err);
+      toast(err.message || "Redraw failed.");
+    } finally {
+      c.drawing = false; render(); save();
+    }
+  };
+  d.querySelector("div").appendChild(b);
+  return d;
+}
+
+function esc(s){ return String(s ?? "").replace(/[&<>"]/g, m =>
+  ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[m])); }
+
+/* =====================================================================
+   interaction: pan, zoom, drag, resize
+   ===================================================================== */
+function startDrag(ev, c, el){
+  if (ev.button !== 0) return;
+  // header buttons live inside the drag handle; pointerdown bubbles before
+  // click, and capturing the pointer here would swallow the click entirely
+  if (ev.target.closest("button")) return;
+  ev.stopPropagation();
+  const z = board.cam.z;
+  const sx = ev.clientX, sy = ev.clientY, ox = c.x, oy = c.y;
+  el.setPointerCapture(ev.pointerId);
+  const move = (e) => {
+    c.x = Math.round(ox + (e.clientX - sx) / z);
+    c.y = Math.round(oy + (e.clientY - sy) / z);
+    el.style.left = c.x + "px"; el.style.top = c.y + "px";
+  };
+  const up = () => {
+    el.removeEventListener("pointermove", move);
+    el.removeEventListener("pointerup", up);
+    save();
+  };
+  el.addEventListener("pointermove", move);
+  el.addEventListener("pointerup", up);
+}
+
+function startResize(ev, c, el){
+  ev.stopPropagation(); ev.preventDefault();
+  const z = board.cam.z;
+  const sx = ev.clientX, sy = ev.clientY, ow = c.w, oh = c.h;
+  el.setPointerCapture(ev.pointerId);
+  const move = (e) => {
+    c.w = Math.max(140, Math.round(ow + (e.clientX - sx)/z));
+    c.h = Math.max(100, Math.round(oh + (e.clientY - sy)/z));
+    el.style.width = c.w + "px"; el.style.height = c.h + "px";
+  };
+  const up = () => {
+    el.removeEventListener("pointermove", move);
+    el.removeEventListener("pointerup", up);
+    save();
+  };
+  el.addEventListener("pointermove", move);
+  el.addEventListener("pointerup", up);
+}
+
+viewport.addEventListener("pointerdown", (ev) => {
+  if (ev.target.closest(".card")) return;
+  if (ev.button !== 0) return;
+  viewport.classList.add("panning");
+  const sx = ev.clientX, sy = ev.clientY, ox = board.cam.x, oy = board.cam.y;
+  viewport.setPointerCapture(ev.pointerId);
+  const move = (e) => {
+    board.cam.x = ox + (e.clientX - sx);
+    board.cam.y = oy + (e.clientY - sy);
+    applyCam();
+  };
+  const up = () => {
+    viewport.classList.remove("panning");
+    viewport.removeEventListener("pointermove", move);
+    viewport.removeEventListener("pointerup", up);
+    save();
+  };
+  viewport.addEventListener("pointermove", move);
+  viewport.addEventListener("pointerup", up);
+  if (selected){ selected = null; render(); }
+});
+
+viewport.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  const rect = viewport.getBoundingClientRect();
+  const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+  const old = board.cam.z;
+  const next = Math.min(4, Math.max(0.15, old * (ev.deltaY < 0 ? 1.12 : 1/1.12)));
+  // keep the point under the cursor fixed
+  board.cam.x = mx - (mx - board.cam.x) * (next/old);
+  board.cam.y = my - (my - board.cam.y) * (next/old);
+  board.cam.z = next;
+  applyCam(); save();
+}, { passive:false });
+
+function fit(){
+  if (!board.cards.length) return;
+  const pad = 60;
+  const xs = board.cards.map(c => c.x), ys = board.cards.map(c => c.y);
+  const xe = board.cards.map(c => c.x + c.w), ye = board.cards.map(c => c.y + c.h);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  const x1 = Math.max(...xe), y1 = Math.max(...ye);
+  const vp = viewport.getBoundingClientRect();
+  const z = Math.min(4, Math.max(0.15,
+    Math.min((vp.width - pad*2)/(x1-x0), (vp.height - pad*2)/(y1-y0))));
+  board.cam.z = z;
+  board.cam.x = (vp.width  - (x1-x0)*z)/2 - x0*z;
+  board.cam.y = (vp.height - (y1-y0)*z)/2 - y0*z;
+  applyCam(); save();
+}
+
+/* =====================================================================
+   toolbar wiring
+   ===================================================================== */
+function toast(msg){
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("on");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove("on"), 4200);
+}
+
+document.getElementById("add").onclick = () => document.getElementById("file").click();
+document.getElementById("file").onchange = async (e) => {
+  for (const f of e.target.files) await ingest(f);
+  e.target.value = "";
+};
+
+document.getElementById("theme").onchange = (e) => {
+  document.body.dataset.theme = e.target.value;
+  store.set("bench.theme", e.target.value).catch(()=>{});
+};
+document.getElementById("bgsel").onchange = (e) => {
+  document.body.dataset.bg = e.target.value;
+  store.set("bench.bg", e.target.value).catch(()=>{});
+};
+document.getElementById("ink").oninput = (e) => {
+  document.getElementById("inkv").textContent = e.target.value;
+  const c = board.cards.find(k => k.id === selected);
+  if (c) reExtract(c, +e.target.value);
+};
+/* The original build created an object URL per export and never revoked it,
+   leaking a blob for the life of the page. */
+function download(filename, data, mime){
+  const url = URL.createObjectURL(new Blob([data], { type:mime }));
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+const slug = (s) => (s || "capture").replace(/[^\w\s-]/g,"").trim().replace(/\s+/g,"-").toLowerCase() || "capture";
+
+document.getElementById("export").onclick = () => {
+  const c = board.cards.find(k => k.id === selected);
+  if (!c){
+    download("lab-bench-board.json", JSON.stringify(board, null, 2), "application/json");
+    toast("Whole board exported as JSON.");
+    return;
+  }
+  if (c.view === "redraw" && c.redraw){
+    // inline the theme colours so the file stands alone outside this page
+    const cs = getComputedStyle(document.body);
+    let svg = sanitizeSvg(c.redraw).outerHTML;
+    for (const v of ["--ink","--accent","--accent2"])
+      svg = svg.split(`var(${v})`).join(cs.getPropertyValue(v).trim() || "#000");
+    download(slug(c.title) + ".svg", svg, "image/svg+xml");
+  } else if (c.view === "structure" && c.graph){
+    download(slug(c.title) + ".json", JSON.stringify(c.graph, null, 2), "application/json");
+  } else {
+    download(slug(c.title) + "-ink.png",
+      Uint8Array.from(atob(c.ink.mask.split(",")[1]), ch => ch.charCodeAt(0)), "image/png");
+  }
+  toast("Exported the selected card.");
+};
+
+document.getElementById("chatClose").onclick = closeChat;
+document.getElementById("send").onclick = sendChat;
+document.getElementById("ask").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendChat(); }
+});
+document.getElementById("ask").addEventListener("input", (e) => {
+  e.target.style.height = "auto";
+  e.target.style.height = Math.min(150, e.target.scrollHeight) + "px";
+});
+
+document.getElementById("fit").onclick = fit;
+document.getElementById("reset100").onclick = () => { board.cam.z = 1; applyCam(); save(); };
+
+/* drag & drop anywhere */
+const dropEl = document.getElementById("drop");
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => { e.preventDefault(); if (++dragDepth === 1) dropEl.classList.add("on"); });
+window.addEventListener("dragover",  (e) => e.preventDefault());
+window.addEventListener("dragleave", (e) => { e.preventDefault(); if (--dragDepth <= 0){ dragDepth = 0; dropEl.classList.remove("on"); } });
+window.addEventListener("drop", async (e) => {
+  e.preventDefault(); dragDepth = 0; dropEl.classList.remove("on");
+  for (const f of e.dataTransfer.files) await ingest(f);
+});
+
+/* paste an image straight from the clipboard */
+window.addEventListener("paste", async (e) => {
+  for (const item of e.clipboardData?.items || []) {
+    if (item.type.startsWith("image/")) await ingest(item.getAsFile());
+  }
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Delete" && selected){
+    const c = board.cards.find(k => k.id === selected);
+    if (c && confirm(`Delete "${c.title}"?`)){
+      board.cards = board.cards.filter(k => k.id !== selected);
+      selected = null; render(); save();
+    }
+  }
+  if (e.key === "0" && (e.metaKey || e.ctrlKey)){ e.preventDefault(); fit(); }
+});
+
+/* ------------------------------------------------------------ boot */
+(async function boot(){
+  const [t, b] = await Promise.all([store.get("bench.theme"), store.get("bench.bg")]);
+  if (t) { document.body.dataset.theme = t; document.getElementById("theme").value = t; }
+  if (b) { document.body.dataset.bg = b;    document.getElementById("bgsel").value = b; }
+  await load();
+  render();
+})();
+
+/* expose a little surface for testing the extractor headlessly */
+window.__bench = { extractInk, drawScaled, get board(){ return board; } };
+</script>
+</body>
+</html>

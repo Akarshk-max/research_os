@@ -1,0 +1,7 @@
+# Normalise line endings so Windows and Unix contributors don't fight
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.db  binary

@@ -1,0 +1,28 @@
+{
+  "name": "research-os",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Visual AI Research OS",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5273 && electron .\"",
+    "build": "vite build",
+    "start": "electron .",
+    "test": "node test/db.test.js && node test/remediation.test.js && node test/phase2a.test.js && node test/phase2b.test.js",
+    "preview": "vite build && node scripts/inline-preview.mjs"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "@vitejs/plugin-react": "^6.0.5",
+    "concurrently": "^10.0.4",
+    "electron": "^43.4.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.2.1",
+    "wait-on": "^9.1.0"
+  },
+  "dependencies": {
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  }
+}
