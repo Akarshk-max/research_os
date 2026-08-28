@@ -19,7 +19,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { buildTree, activeBranch, branches, branchPoints, pathToRoot } = require("./tree");
+const { buildTree, activeBranch, branches, branchPoints, pathToRoot,
+        retainedNodes, classifyForks } = require("./tree");
 const { toMessages, dialogueOnly, messageText } = require("./conversation");
 const { toolEventsFrom, fileRelations } = require("./tools");
 
@@ -111,11 +112,15 @@ function makeReader({ env = process.env } = {}){
   /* The whole view. Everything downstream is derived from this one parse. */
   function buildView(records, { sessionId, cwd, fallbackTitle, file, skipped }){
     const tree = buildTree(records);
-    const branchNodes = activeBranch(tree);
+    /* The conversation is a retained SET, not a single path: parallel tool
+       calls are siblings, so walking one root->leaf path drops the results of
+       every call but the last. Only genuinely abandoned continuations are
+       excluded here — see classifyForks in tree.js. */
+    const branchNodes = retainedNodes(tree);
     const messages = toMessages(branchNodes);
     const activeRecords = branchNodes.map(n => n.record);
 
-    /* Tool events come from the ACTIVE branch only: an abandoned branch's file
+    /* Tool events come from the retained records: an abandoned branch's file
        operations did happen, but attributing them to the live conversation
        would misreport what this chat currently is. The tree keeps them. */
     const events = toolEventsFrom(activeRecords);
@@ -140,7 +145,7 @@ function makeReader({ env = process.env } = {}){
       counts: {
         records: tree.recordCount,
         chainRecords: tree.chainCount,
-        activeBranchRecords: branchNodes.length,
+        retainedRecords: branchNodes.length,
         unparsableLines: skipped,
         messages: messages.length,
         toolEvents: events.length
