@@ -2,14 +2,17 @@
   "name": "research-os",
   "version": "0.1.0",
   "private": true,
-  "description": "Visual AI Research OS",
-  "main": "electron/main.js",
+  "description": "Visual AI Research OS - Phase 1: one chat node, one Claude Code session",
+  "main": "app/main/index.js",
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"wait-on tcp:5273 && electron .\"",
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5273 && electron . --dev\"",
     "build": "vite build",
     "start": "electron .",
-    "test": "node test/db.test.js && node test/remediation.test.js && node test/phase2a.test.js && node test/phase2b.test.js",
-    "preview": "vite build && node scripts/inline-preview.mjs"
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/phase1.test.js test/auth.test.js test/connection.test.js test/reader.test.js test/tools.test.js test/stream.test.js",
+    "test:e2e": "node test/e2e-phase1.js",
+    "test:electron": "node test/smoke-electron.js",
+    "test:connect": "node test/smoke-auth-flow.js"
   },
   "devDependencies": {
     "@types/react": "^19.2.18",
