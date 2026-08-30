@@ -30,6 +30,17 @@ desktop.ini
 npm-debug.log*
 .cache/
 tmp/
+coverage/
 
 # Claude Code local config (per-machine)
 .claude/settings.local.json
+
+# Claude Code runtime artifacts. Session logs are conversation data and
+# working directories are per-machine — neither belongs in the repository.
+# Deliberately NOT a blanket `.claude/` ignore: a project may legitimately
+# share `.claude/settings.json`, skills or commands.
+.claude/worktrees/
+.claude/projects/
+.claude/todos/
+.claude/shell-snapshots/
+.claude/statsig/

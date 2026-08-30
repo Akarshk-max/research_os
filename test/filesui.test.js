@@ -260,7 +260,7 @@ test("J — Bash and PowerShell never create file entries", () => {
   ]).rows();
 
   assert.equal(r.rows.length, 0, "no file inferred from any command string");
-  assert.equal(r.session.files.executed.length, 2, "the commands themselves are recorded");
+  assert.equal(r.session.commands.length, 2, "the commands themselves are recorded");
 });
 
 test("K — two sessions touching the same path stay isolated", () => {
@@ -287,7 +287,7 @@ test("K — two sessions touching the same path stay isolated", () => {
 test("L — an empty session yields no rows and no counts", () => {
   const r = store("empty", [userText(U(1), null, "just talking")]).rows();
   assert.deepEqual(r.rows, []);
-  assert.equal(r.session.files.executed.length, 0);
+  assert.equal(r.session.commands.length, 0);
   /* the transform tolerates absent provenance entirely */
   assert.deepEqual(buildFileRows(null).rows, []);
   assert.deepEqual(buildFileRows(undefined).rows, []);

@@ -23,6 +23,8 @@
  *      re-grouped here; doing so would be a second interpretation.
  */
 
+import { statusFor, shortPath } from "./files.mjs";
+
 /* Conversation. Everything else in the timeline is structure. */
 const SPOKEN = new Set(["user", "assistant", "summary"]);
 
@@ -135,4 +137,169 @@ export function toolStatus(tool){
   if (tool.pending) return "running";
   if (tool.isError) return "failed";
   return tool.file?.operation || "done";
+}
+
+/* ------------------------------------------------------- the tool card
+ *
+ * What a person needs from one line of tool activity: which tool, what it was
+ * aimed at, how it ended, and when. Everything below is presentation over
+ * fields the canonical tool already carries. Nothing here decides what Claude
+ * did — it decides how to say it.
+ */
+
+/* How much of an argument the compact thread line shows. Activity is the
+   DETAIL view and keeps its own longer budget with an expander; the thread is
+   the narrative, so a tool stays one line and expansion lives in Activity. */
+const ARG_CHARS = 100;
+
+/* The same rule the backend applies in provenance.statusOf, over fields the
+   canonical tool already carries.
+ *
+ * It is repeated here rather than joined from canonical.files / searches /
+ * commands because those three cover only the tools they classify: measured
+ * over 25 real sessions, 10.8% of tool calls (WebSearch, WebFetch, Task,
+ * ToolSearch, MCP tools…) belong to none of them and would otherwise have no
+ * status at all. test/threadui.test.js asserts this agrees with the backend's
+ * statusOf for every combination of the inputs, so the two cannot drift. */
+function toolStatusOf(tool){
+  if (!tool) return "APPLIED";
+  if (tool.isError) return "FAILED";
+  if (tool.state === "OBSERVED-NONCOMMITTED") return "NOT_RECORDED";
+  if (tool.state === "UNRESOLVED" || tool.pending) return "IN_FLIGHT";
+  return "APPLIED";
+}
+
+/* Which end of an argument identifies it.
+ *
+ * A path is identified by its TAIL — .../src/auth.js. A command is identified
+ * by its HEAD — `npm test …`. The panel used to run every label through one
+ * path-shortener, so a command like
+ *
+ *     cd "C:/proj" && python -c "…"
+ *
+ * was split on "/" and reduced to its last three segments, throwing away the
+ * command itself. Bash is 54.6% of all real tool calls, so that was the most
+ * frequently wrong line in the UI.
+ *
+ * The kind is read from WHICH KEY the canonical inputSummary actually carries,
+ * never from a hardcoded list of tool names — a new tool needs no change here.
+ * `pattern` is checked before `path` because Grep carries both and it is a
+ * search, not a file. */
+const ARG_KINDS = [
+  ["pattern",       "search"],
+  ["command",       "command"],
+  ["file_path",     "path"],
+  ["notebook_path", "path"],
+  ["path",          "path"],
+  ["url",           "head"],
+  ["query",         "search"],
+  ["description",   "head"]
+];
+
+/* Keep the beginning; collapse whitespace so a multi-line script stays one
+   readable line. */
+function clipHead(text, chars){
+  const flat = String(text).replace(/\s+/g, " ").trim();
+  return flat.length > chars ? flat.slice(0, chars) + "…" : flat;
+}
+
+/* Building an Intl formatter is expensive and `toLocaleTimeString` builds one
+   per call. Measured on the largest real session — 845 tool cards — formatting
+   cost 74.7ms of an 80.7ms render; reusing one formatter takes it to 2.4ms.
+   The cache is keyed by time zone and holds no session state, so the function
+   stays pure: same input, same output. */
+const FORMATTERS = new Map();
+function formatterFor(timeZone){
+  const key = timeZone || "";
+  let f = FORMATTERS.get(key);
+  if (f === undefined){
+    try {
+      f = new Intl.DateTimeFormat([], {
+        hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
+        ...(timeZone ? { timeZone } : {})
+      });
+    } catch { f = null; }          // an unusable zone yields no time, not a throw
+    FORMATTERS.set(key, f);
+  }
+  return f;
+}
+
+/** Local wall-clock time, the only clock a desktop user has. */
+export function formatTime(iso, { timeZone } = {}){
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const f = formatterFor(timeZone);
+  if (!f) return null;
+  try { return f.format(d); } catch { return null; }
+}
+
+/**
+ * buildToolRow(tool) -> one readable line of tool activity.
+ *
+ * The result fields are AVAILABILITY, never content: "stdout" means Claude
+ * recorded output, not that this is the output. Tool result payloads reach
+ * 1.11 MB in the real corpus and are deliberately not carried by the canonical
+ * session at all.
+ */
+export function buildToolRow(tool, { argChars = ARG_CHARS, timeZone } = {}){
+  const status = toolStatusOf(tool);
+  const st = statusFor(status);
+  const input = (tool && tool.inputSummary) || {};
+
+  let argKind = null, full = null;
+  for (const [key, kind] of ARG_KINDS){
+    const v = input[key];
+    if (typeof v === "string" && v){ argKind = kind; full = v; break; }
+  }
+  /* For a file tool the backend already resolved an absolute path; prefer it
+     over the raw input so the thread and Files name the same file. */
+  if (argKind === "path" && tool?.file?.path) full = tool.file.path;
+  /* 5.6% of real tools expose no argument at all (SendUserFile, MCP tools,
+     AskUserQuestion). They still render — just without an argument line. */
+  if (!argKind){
+    const fallback = toolLabel(tool);
+    if (fallback){ argKind = "head"; full = fallback; }
+  }
+
+  const arg = full == null ? ""
+            : argKind === "path"   ? shortPath(full)
+            : argKind === "search" ? clipHead(full, argChars)
+            : clipHead(full, argChars);
+
+  const r = (tool && tool.resultSummary) || null;
+  const result = [];
+  if (r){
+    /* Only fields the summary actually established. `kind` is omitted on
+       purpose: "object" tells a reader nothing. */
+    if (typeof r.numLines === "number")
+      result.push(r.numLines + " line" + (r.numLines === 1 ? "" : "s"));
+    if (typeof r.numFiles === "number")
+      result.push(r.numFiles + " file" + (r.numFiles === 1 ? "" : "s"));
+    if (r.hasStdout) result.push("stdout");
+    if (r.hasStderr) result.push("stderr");
+  }
+
+  return {
+    key: tool?.toolUseId ?? null,
+    name: tool?.name || "tool",
+    argKind,
+    /* what is shown */
+    arg,
+    /* the complete canonical value, for the title attribute — already clipped
+       to 200 chars upstream, so this can never be a payload */
+    argFull: full || "",
+    clipped: !!full && arg !== full,
+    status,
+    statusKind: st.kind,
+    statusLabel: st.label,
+    statusTitle: st.title,
+    /* availability of recorded output — never the output itself */
+    result,
+    state: tool?.state ?? null,
+    pending: !!tool?.pending,
+    isError: !!tool?.isError,
+    at: tool?.at ?? null,
+    time: formatTime(tool?.at ?? null, { timeZone })
+  };
 }

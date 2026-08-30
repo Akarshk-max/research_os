@@ -412,8 +412,12 @@ export interface CanonicalSession {
     abandoned: { leafUuid: string; length: number; divergesAt: string | null }[];
     forkPoints: string[];
   };
-  /* Searches are their own category, like commands — never file operations. */
+  /* Three sibling categories, never nested inside one another:
+       files    — Claude operated on a file
+       searches — Claude looked for something
+       commands — Claude ran a shell command */
   searches: CanonicalSearch[];
+  commands: CommandRecord[];
   /* `read`/`modified`/`created` are DERIVED from `operations`, never kept
      alongside it, so there is one source of truth per session. */
   files: {
@@ -422,7 +426,6 @@ export interface CanonicalSession {
     read: FileProvenance[];
     modified: FileProvenance[];
     created: FileProvenance[];
-    executed: CommandRecord[];
     counts: Record<string, number>;
     searchCounts: Record<string, number>;
   };

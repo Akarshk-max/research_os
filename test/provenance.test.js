@@ -283,9 +283,9 @@ test("M — Bash never becomes a file operation", () => {
   ]).session();
   assert.equal(s.files.files.length, 0, "no file was inferred from the command");
   assert.equal(s.files.operations.length, 0);
-  assert.equal(s.files.executed.length, 1, "the command itself is recorded");
-  assert.equal(s.files.executed[0].ok, true);
-  assert.equal(s.files.executed[0].status, APPLIED);
+  assert.equal(s.commands.length, 1, "the command itself is recorded");
+  assert.equal(s.commands[0].ok, true);
+  assert.equal(s.commands[0].status, APPLIED);
   /* the paths inside the command string must not appear anywhere as files */
   assert.equal(JSON.stringify(s.files.files), "[]");
 });
@@ -297,8 +297,8 @@ test("N — PowerShell never becomes a file operation", () => {
     result(U(3), U(2), "t1", { stdout: "", stderr: "", interrupted: false })
   ]).session();
   assert.equal(s.files.files.length, 0);
-  assert.equal(s.files.executed.length, 1);
-  assert.equal(s.files.executed[0].toolName, "PowerShell");
+  assert.equal(s.commands.length, 1);
+  assert.equal(s.commands[0].toolName, "PowerShell");
 });
 
 test("a failed command is recorded as failed, still not a file operation", () => {
@@ -307,9 +307,9 @@ test("a failed command is recorded as failed, still not a file operation", () =>
     call(U(2), U(1), "m1", "t1", "Bash", { command: "npm test" }),
     result(U(3), U(2), "t1", "exit 1", true)
   ]).session();
-  assert.equal(s.files.executed.length, 1);
-  assert.equal(s.files.executed[0].ok, false);
-  assert.equal(s.files.executed[0].status, FAILED);
+  assert.equal(s.commands.length, 1);
+  assert.equal(s.commands[0].ok, false);
+  assert.equal(s.commands[0].status, FAILED);
   assert.equal(s.files.files.length, 0);
 });
 
@@ -454,6 +454,44 @@ test("summary sets are derived, never independently maintained", () => {
                applied.filter(o => o.operation === "CREATE").length ? 1 : 0);
   assert.equal(s.files.counts.files, s.files.files.length);
   assert.equal(s.files.counts.operations, s.files.operations.length);
+});
+
+test("commands are a top-level category, not part of file provenance", () => {
+  /* `files.executed` read as though a command were a kind of file
+     provenance. It is not: the log records the command and its exit code,
+     never which files it touched. */
+  const s = store("naming", [
+    userText(U(1), null, "run"),
+    call(U(2), U(1), "m1", "t1", "Bash", { command: "npm test" }),
+    result(U(3), U(2), "t1", { stdout: "", stderr: "", interrupted: false })
+  ]).session();
+
+  assert.ok(Array.isArray(s.commands), "canonical.commands exists");
+  assert.equal(s.commands.length, 1);
+  assert.equal(s.commands[0].toolName, "Bash");
+  assert.equal(s.files.executed, undefined, "canonical.files.executed is gone");
+  /* files carries file provenance and nothing else */
+  assert.deepEqual(Object.keys(s.files).sort(),
+    ["counts", "created", "files", "modified", "operations", "read", "searchCounts"]);
+});
+
+test("the three categories are siblings", () => {
+  const s = store("siblings", [
+    userText(U(1), null, "go"),
+    call(U(2), U(1), "m1", "t1", "Read", { file_path: FOO }),
+    result(U(3), U(2), "t1", { type: "text", file: { filePath: FOO, numLines: 1 } }),
+    call(U(4), U(3), "m2", "t2", "Glob", { pattern: "*" }),
+    result(U(5), U(4), "t2", { filenames: [BAR], numFiles: 1 }),
+    call(U(6), U(5), "m3", "t3", "PowerShell", { command: "Get-ChildItem" }),
+    result(U(7), U(6), "t3", { stdout: "", stderr: "", interrupted: false })
+  ]).session();
+
+  assert.equal(s.files.files.length, 1, "one operated file");
+  assert.equal(s.searches.length, 1, "one search");
+  assert.equal(s.commands.length, 1, "one command");
+  assert.equal(s.commands[0].toolName, "PowerShell");
+  /* none of them leaked into another */
+  assert.equal(s.files.operations.every(o => o.tool === "Read"), true);
 });
 
 test("an empty session yields empty provenance rather than throwing", () => {

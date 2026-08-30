@@ -5,9 +5,12 @@ import type { Chat, ChatStatus, CanonicalSession, CanonicalTool,
 /* The provenance shape the canonical session ships. Rendering it richly is a
    later milestone; this panel still shows the same three lists. */
 type SessionFiles = CanonicalSession["files"];
-import { buildThread, toolLabel, toolStatus } from "./thread.mjs";
+import { buildThread, buildToolRow, formatTime } from "./thread.mjs";
 import type { ThreadItem } from "./thread.mjs";
 import { buildFileRows } from "./files.mjs";
+import { buildActivity } from "./activity.mjs";
+import type { SessionStore } from "./sessionStore.mjs";
+import type { SearchRow, CommandRow } from "./activity.mjs";
 
 /* One node, one Claude Code session, one continuous thread.
  *
@@ -19,13 +22,16 @@ import { buildFileRows } from "./files.mjs";
  *
  * Updates arrive as an identity-only notification and are answered by
  * re-requesting the whole snapshot, so a local turn, live tool activity and an
- * external Claude Code write all travel one path.
+ * external Claude Code write all travel one path. That request belongs to the
+ * shared session store, not to this panel: the canvas needs the same snapshot
+ * to show a node's title, and one notification must not buy two copies of it.
  */
 
-type Tab = "thread" | "branches" | "files";
+type Tab = "thread" | "activity" | "files" | "branches";
 
-export default function ChatInspector({ chat, status, onClose, onChanged }: {
-  chat: Chat; status?: ChatStatus; onClose(): void; onChanged(): void;
+export default function ChatInspector({ chat, sessions, status, onClose, onChanged }: {
+  chat: Chat; sessions: SessionStore; status?: ChatStatus;
+  onClose(): void; onChanged(): void;
 }){
   const [tab, setTab] = useState<Tab>("thread");
   const [session, setSession] = useState<CanonicalSession | null>(null);
@@ -35,37 +41,25 @@ export default function ChatInspector({ chat, status, onClose, onChanged }: {
   const [sending, setSending] = useState(false);
 
   /* Snapshots can overtake each other: an external change can trigger a second
-     request while the first is in flight. The revision is monotonic per chat,
-     so an older snapshot is dropped rather than overwriting newer state. */
-  const revision = useRef(0);
-
-  const load = useCallback(async () => {
+     request while the first is in flight. The store holds the one revision
+     guard, so an older snapshot is dropped rather than overwriting newer
+     state, and it holds it for every view at once. */
+  const load = useCallback(() => {
     setErr(null);
-    try {
-      const s = await window.ros.chats.session({ chatId: chat.id });
-      setSession(prev => {
-        if (prev && s.revision < revision.current) return prev;   // stale
-        revision.current = s.revision;
-        return s;
-      });
-    } catch (e: any){ setErr(e?.message || String(e)); }
-  }, [chat.id]);
+    return sessions.refresh(chat.id);
+  }, [sessions, chat.id]);
 
-  /* Switching chats resets everything: no history may leak between nodes. */
+  /* Switching chats resets everything: no history may leak between nodes.
+     Subscribing delivers the store's snapshot for this chat — cached if it
+     already has a fresh one, fetched if not. */
   useEffect(() => {
-    revision.current = 0;
     setBranchLeaf(null);
     setSession(null);
     setTab("thread");
-    load();
-  }, [load]);
-
-  /* Exactly one listener, torn down on unmount and on chat change. */
-  useEffect(() => window.ros.chats.onSessionUpdated((u) => {
-    if (u.chatId !== chat.id) return;
-    if (u.revision && u.revision < revision.current) return;
-    load();
-  }), [chat.id, load]);
+    setErr(null);
+    return sessions.subscribe(chat.id, setSession,
+      (e: any) => setErr(e?.message || String(e)));
+  }, [sessions, chat.id]);
 
   const send = async () => {
     if (!text.trim()) return;
@@ -136,11 +130,15 @@ export default function ChatInspector({ chat, status, onClose, onChanged }: {
       )}
 
       <nav className="tabs">
-        {(["thread", "branches", "files"] as Tab[]).map(t => (
+        {(["thread", "activity", "files", "branches"] as Tab[]).map(t => (
           <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
             {t}
             {t === "branches" && session?.branches.abandoned.length
               ? " (" + session.branches.abandoned.length + ")" : ""}
+            {t === "files" && session?.files.files.length
+              ? " (" + session.files.files.length + ")" : ""}
+            {t === "activity" && session
+              ? " (" + (session.searches.length + session.commands.length) + ")" : ""}
           </button>
         ))}
       </nav>
@@ -148,6 +146,7 @@ export default function ChatInspector({ chat, status, onClose, onChanged }: {
       {tab === "thread" &&
         <Thread session={session} chatId={chat.id} branchLeaf={branchLeaf}
                 onClearBranch={() => setBranchLeaf(null)} busy={state === "busy"} />}
+      {tab === "activity" && <Activity session={session} />}
       {tab === "branches" &&
         <Branches session={session}
                   onPick={(leaf) => { setBranchLeaf(leaf); setTab("thread"); }} />}
@@ -287,7 +286,10 @@ function Turn({ item, continued = false }: { item: ThreadItem; continued?: boole
   if (item.state === "OBSERVED-NONCOMMITTED") badges.push("not in history");
 
   const label = continued ? "" : role;
-  const showRole = !!label || badges.length > 0;
+  /* The clock is what turns an ordered list into a chronology: it is the only
+     way to see that two turns were seconds apart or an hour apart. */
+  const time = formatTime(item.at);
+  const showRole = !!label || badges.length > 0 || !!time;
 
   return (
     <div className={"turn " + item.kind + (item.isError ? " bad" : "")
@@ -300,6 +302,7 @@ function Turn({ item, continued = false }: { item: ThreadItem; continued?: boole
           {badges.map((b, i) => (
             <span key={b} className="dim">{(label || i > 0) ? " · " : ""}{b}</span>
           ))}
+          {time && <span className="turn-time dim" title={item.at || ""}>{time}</span>}
         </div>
       )}
       {item.text && <div className="turn-text">{item.text}</div>}
@@ -308,19 +311,47 @@ function Turn({ item, continued = false }: { item: ThreadItem; continued?: boole
   );
 }
 
-/* Deliberately small: name, what it did, and what it touched. No command
-   output, no file contents, no payloads. */
+/* One line of tool activity: which tool, what it was aimed at, how it ended,
+   and when.
+ *
+   Deliberately NOT here: command output, file contents, tool-result payloads.
+   Those reach 1.11 MB in the real corpus and the canonical session does not
+   carry them at all. What the result line reports is AVAILABILITY — "stdout"
+   means Claude recorded output, never that this is the output.
+
+   The status vocabulary is the one Files and Activity already use, so a
+   confirmed Edit reads "confirmed" wherever the reader happens to be. */
 function ToolCard({ tool }: { tool: CanonicalTool }){
-  const label = toolLabel(tool);
-  const st = toolStatus(tool);
-  const r = tool.resultSummary;
+  const row = buildToolRow(tool);
   return (
-    <div className={"tool" + (tool.isError ? " bad" : "") + (tool.pending ? " pending" : "")}>
-      <span className="tool-name">{tool.name || "tool"}</span>
-      <span className="tool-status">{st}</span>
-      {label && <span className="tool-arg wrap">{short(label)}</span>}
-      {r?.numLines != null && <span className="dim">{r.numLines} lines</span>}
-      {r?.hasStdout && <span className="dim">output</span>}
+    <div className={"tool " + row.statusKind}>
+      <div className="tool-line">
+        <span className="tool-name">{row.name}</span>
+        <span className={"prov-status " + row.statusKind} title={row.statusTitle}>
+          {row.statusLabel}
+        </span>
+        {row.time && (
+          <span className="tool-time dim" title={row.at || ""}>{row.time}</span>
+        )}
+      </div>
+      {row.arg && (
+        /* Untrusted text in a text node — never markup. The title carries the
+           complete canonical value, which the backend already clipped. */
+        <div className={"tool-arg mono wrap " + (row.argKind || "")}
+             title={row.clipped ? row.argFull : undefined}>
+          {row.arg}
+        </div>
+      )}
+      {row.result.length > 0 && (
+        <div className="tool-result">
+          {row.result.map(r => (
+            <span key={r} className="dim"
+                  title="Claude recorded this. Research OS does not show tool output.">
+              {r}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -350,6 +381,123 @@ function Branches({ session, onPick }:
   );
 }
 
+/* ------------------------------------------------------------- activity
+   Searches and commands, kept apart from Files on purpose.
+
+     FILES     Claude operated on a file
+     SEARCHES  Claude looked for something
+     COMMANDS  Claude ran a shell command
+
+   A matched path is not an operated file, and a command that mentions a path
+   is no evidence the path changed. These read canonical.searches and
+   canonical.commands — never canonical.files — so the separation is
+   structural rather than a rule this component has to remember. */
+function Activity({ session }: { session: CanonicalSession | null }){
+  if (!session) return <p className="dim">Loading…</p>;
+  const { searches, commands, counts } = buildActivity(session);
+
+  if (!searches.length && !commands.length)
+    return (
+      <p className="dim">
+        No searches or commands recorded for this session.
+        {" "}Files Claude operated on, if any, are listed under Files.
+      </p>
+    );
+
+  return (
+    <div className="section">
+      {searches.length > 0 && (
+        <>
+          <div className="files-head">
+            SEARCHES ({counts.searches})
+            {counts.searchesFailed ? <span className="dim"> · {counts.searchesFailed} failed</span> : null}
+            {counts.truncated ? <span className="dim"> · {counts.truncated} truncated</span> : null}
+          </div>
+          {searches.map(s => <SearchCard key={s.key} search={s} />)}
+        </>
+      )}
+
+      {commands.length > 0 && (
+        <>
+          <div className="files-head">
+            COMMANDS ({counts.commands})
+            {counts.commandsFailed ? <span className="dim"> · {counts.commandsFailed} failed</span> : null}
+          </div>
+          {commands.map(c => <CommandCard key={c.key} command={c} />)}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SearchCard({ search }: { search: SearchRow }){
+  const [open, setOpen] = useState(false);
+  const matches = search.matchedPaths;
+  return (
+    <div className={"act-card" + (search.status === "FAILED" ? " bad" : "")}>
+      <div className="act-line">
+        <span className="act-kind">{search.kindLabel}</span>
+        <span className={"prov-status " + search.statusKind} title={search.statusTitle}>
+          {search.statusLabel}
+        </span>
+        {search.result.map(r => <span key={r} className="dim">{r}</span>)}
+      </div>
+      {search.pattern && <div className="act-pattern mono wrap">{search.pattern}</div>}
+      {search.scopeShort && (
+        <div className="dim mono wrap" title={search.scope || ""}>in {search.scopeShort}</div>
+      )}
+      {matches.length > 0 && (
+        <>
+          <button className="link act-toggle" onClick={() => setOpen(o => !o)}>
+            {open ? "hide" : "show"} {matches.length} matched path
+            {matches.length === 1 ? "" : "s"}
+            {/* never "these are all the matches" when Claude said otherwise */}
+            {search.truncated ? " (incomplete)" : ""}
+          </button>
+          {open && (
+            <div className="act-matches">
+              {matches.map(m => (
+                /* a matched path — NOT a file operation */
+                <div key={m.key} className="mono wrap file dim" title={m.path}>
+                  {m.shortPath}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function CommandCard({ command }: { command: CommandRow }){
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={"act-card" + (command.status === "FAILED" ? " bad" : "")}>
+      <div className="act-line">
+        <span className="act-kind">{command.tool}</span>
+        <span className={"prov-status " + command.statusKind} title={command.statusTitle}>
+          {command.statusLabel}
+        </span>
+        {command.long && (
+          <span className="dim">{command.chars} chars{command.lines > 1
+            ? " · " + command.lines + " lines" : ""}</span>
+        )}
+      </div>
+      {/* Real commands reach 18,558 characters, so one is previewed rather
+          than dumped. The full text is always available, never discarded. */}
+      <div className="act-command mono wrap">
+        {open ? command.command : command.preview}
+      </div>
+      {command.long && (
+        <button className="link act-toggle" onClick={() => setOpen(o => !o)}>
+          {open ? "show less" : "show full command"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /* -------------------------------------------------------------- files
    File-centric, because that is how the canonical model is shaped: one entry
    per file, carrying every operation on it in the order they happened.
@@ -361,13 +509,12 @@ function Branches({ session, onPick }:
 function Files({ files }: { files: SessionFiles | null }){
   if (!files) return <p className="dim">Loading…</p>;
   const { rows, counts } = buildFileRows(files);
-  const commands = files.executed || [];
 
-  if (!rows.length && !commands.length)
+  if (!rows.length)
     return (
       <p className="dim">
         No file operations recorded for this session.
-        {" "}Searches and commands, if any, are not shown here.
+        {" "}Searches and commands, if any, are under Activity.
       </p>
     );
 
@@ -401,26 +548,12 @@ function Files({ files }: { files: SessionFiles | null }){
         </>
       )}
 
-      {commands.length > 0 && (
-        <div>
-          <div className="files-head">EXECUTED ({commands.length})</div>
-          {commands.map(c =>
-            /* Commands stay a separate list. A command may well have changed
-               files, but the log never says which, so none is inferred. */
-            <div key={c.toolUseId} className={"mono wrap file" + (c.ok ? "" : " bad")}>
-              {(c.command || "(command not recorded)").slice(0, 110)}
-            </div>)}
-        </div>
-      )}
     </div>
   );
 }
 
-/* Long absolute paths are unreadable in a narrow panel; the tail identifies
-   the file. */
-function short(p: string){
-  if (!p) return "";
-  if (p.length < 60) return p;
-  const parts = p.split(/[\\/]/);
-  return parts.length <= 3 ? p : "…" + parts.slice(-3).join("/");
-}
+/* `short()` used to live here and shortened every tool label as though it were
+   a filesystem path — splitting on "/" and keeping the last three segments.
+   For a command that threw away the command itself. Argument shortening now
+   belongs to buildToolRow, which picks the end to keep from what the argument
+   actually is. */

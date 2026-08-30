@@ -165,14 +165,14 @@ function searchInfoFor(name, input, structured, isError){
 
 /**
  * fileProvenance(tools) -> { files, operations, read, modified, created,
- *                            executed, counts }
+ *                            commands, counts }
  *
  * @param tools canonical tool entries (canonical.tools)
  */
 function fileProvenance(tools = []){
   const groups = new Map();     // groupKey -> file entry
   const operations = [];
-  const executed = [];
+  const commands = [];
 
   for (const tool of tools){
     if (!tool || !tool.toolUseId) continue;
@@ -181,7 +181,7 @@ function fileProvenance(tools = []){
        invisible in the log, and inventing them here is exactly the mistake
        this module exists to avoid. */
     if (COMMAND_TOOLS.has(tool.name) || tool.file?.operation === "EXECUTE"){
-      executed.push({
+      commands.push({
         toolUseId: tool.toolUseId,
         callUuid: tool.callUuid ?? null,
         toolName: tool.name ?? null,
@@ -259,11 +259,11 @@ function fileProvenance(tools = []){
     read: withApplied("READ"),
     modified: withApplied("MODIFY"),
     created: withApplied("CREATE"),
-    executed,
+    commands,
     counts: {
       files: files.length,
       operations: operations.length,
-      commands: executed.length,
+      commands: commands.length,
       applied: operations.filter(o => o.status === APPLIED).length,
       failed: operations.filter(o => o.status === FAILED).length,
       inFlight: operations.filter(o => o.status === IN_FLIGHT).length,

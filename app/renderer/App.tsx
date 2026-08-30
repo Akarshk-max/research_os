@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat, ChatStatus, ClaudeLocation, Project } from "./types";
 import ConnectionPanel, { useConnection } from "./ConnectionPanel";
 import ChatInspector from "./ChatInspector";
+import { createSessionStore } from "./sessionStore.mjs";
 
 /* Phase 1 UI. It exists to exercise the session model, not to be designed:
    pick a folder, drop chat nodes on a canvas, click one to resume its session.
@@ -20,6 +21,17 @@ export default function App(){
      generator — this is the same value the inspector shows. */
   const [titles, setTitles] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | null>(null);
+  /* One store for the whole window. Both the canvas (which wants a title) and
+     the inspector (which wants everything) read the same snapshot, so a
+     `session:updated` costs one fetch rather than one per listener.
+     Deliberately never disposed: its lifetime is the window's, not this
+     component's, and StrictMode unmounts and remounts once in development —
+     disposing there would leave the memoized store permanently dead. Its one
+     listener goes away with the page. */
+  const sessions = useMemo(() => createSessionStore({
+    fetchSession: (chatId) => window.ros.chats.session({ chatId }),
+    onUpdated: (cb) => window.ros.chats.onSessionUpdated(cb)
+  }), []);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /* The Claude Code connection is its own concern and its own state. It gates
@@ -33,15 +45,20 @@ export default function App(){
        its own must not need a click to be noticed. */
     const offStatus = window.ros.chats.onStatus((s) =>
       setStatus(prev => ({ ...prev, [s.chatId]: s })));
-    /* A session that renames itself — or is renamed by Claude Code running
-       outside Research OS — updates the node without a click. */
-    const offSession = window.ros.chats.onSessionUpdated((u) => {
-      window.ros.chats.session({ chatId: u.chatId })
-        .then(cs => setTitles(prev => ({ ...prev, [u.chatId]: cs.metadata.title })))
-        .catch(() => {});
-    });
-    return () => { offStatus(); offSession(); };
+    return () => { offStatus(); };
   }, []);
+
+  /* A session that renames itself — or is renamed by Claude Code running
+     outside Research OS — updates the node without a click. The canvas
+     subscribes per chat and reads one field; the store does the fetching, and
+     the inspector shares whatever it fetched. */
+  useEffect(() => {
+    const offs = chats.map(c => sessions.subscribe(c.id, (cs) =>
+      setTitles(prev => prev[c.id] === cs.metadata.title
+        ? prev : { ...prev, [c.id]: cs.metadata.title })));
+    return () => { for (const off of offs) off(); };
+  }, [chats, sessions]);
+
 
   const run = useCallback(async <T,>(label: string, fn: () => Promise<T>) => {
     setBusy(label); setError(null);
@@ -57,12 +74,11 @@ export default function App(){
       list.map(c => window.ros.chats.status({ chatId: c.id })));
     setStatus(Object.fromEntries(entries.map(s => [s.chatId, s])));
     /* Titles come from the canonical session, the same object the inspector
-       consumes, so a node and its panel can never disagree about a name. */
-    const named = await Promise.all(list.map(c =>
-      window.ros.chats.session({ chatId: c.id })
-        .then(cs => [c.id, cs.metadata.title] as const)
-        .catch(() => [c.id, c.title] as const)));
-    setTitles(Object.fromEntries(named));
+       consumes, so a node and its panel can never disagree about a name. The
+       subscription above fetches them; the database title stands in until it
+       arrives. */
+    setTitles(prev => Object.fromEntries(
+      list.map(c => [c.id, prev[c.id] || c.title])));
   }, []);
 
   const openProject = useCallback(async (p: Project) => {
@@ -166,6 +182,7 @@ export default function App(){
       {selectedChat && (
         <ChatInspector
           chat={selectedChat}
+          sessions={sessions}
           status={status[selectedChat.id]}
           onClose={() => setSelected(null)}
           onChanged={() => loadChats(project)}

@@ -322,10 +322,15 @@ function buildCanonicalSession({ chat, view, observed, status, revision = 0 } = 
         .map(b => ({ leafUuid: b.leafUuid, length: b.length, divergesAt: b.divergesAt })),
       forkPoints: (view?.branchPoints || []).map(f => f.uuid)
     },
-    /* Searches are a SEPARATE category, like commands. "Claude searched for
-       this file" and "Claude operated on this file" are different facts, and
-       the model refuses to merge them. */
+    /* Three categories, deliberately siblings rather than nested:
+         files    — Claude operated on a file
+         searches — Claude looked for something
+         commands — Claude ran a shell command
+       Commands used to sit under `files.executed`, which read as though a
+       command were a kind of file provenance. It is not: the log records the
+       command and its exit code, never which files it touched. */
     searches: searching.searches,
+    commands: provenance.commands,
     /* Projected from the tools above, NOT re-derived from the log. This is
        what makes a running Edit appear against its file immediately, with the
        reconciliation state that says how much is actually known. */
@@ -335,7 +340,6 @@ function buildCanonicalSession({ chat, view, observed, status, revision = 0 } = 
       read: provenance.read,
       modified: provenance.modified,
       created: provenance.created,
-      executed: provenance.executed,
       counts: provenance.counts,
       searchCounts: searching.counts
     },
@@ -355,7 +359,8 @@ function buildCanonicalSession({ chat, view, observed, status, revision = 0 } = 
     identity: session.identity, metadata: session.metadata,
     timeline: session.timeline, tools: session.tools,
     telemetry: session.telemetry, branches: session.branches,
-    files: session.files, searches: session.searches
+    files: session.files, searches: session.searches,
+    commands: session.commands
   });
   session.revision = revision;
   return session;

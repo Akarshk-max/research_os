@@ -1,12 +1,20 @@
 # Research OS
 
-A desktop workspace for orchestrating AI agents on a visual canvas.
+A desktop workspace that makes a Claude Code session interpretable. Claude Code
+stays the execution engine; Research OS reads what it already writes to disk and
+turns it into an answerable account of what happened.
 
-**Status: Phase 1 + connection lifecycle + session reconstruction.** Two things work, end to end and
-for real: you explicitly **connect** Claude Code to Research OS (which drives
-Claude Code's own login and never stores a credential), and a chat node on the
-canvas *is* a Claude Code session, bound to a project directory, staying that
-same session across restarts.
+> **[docs/RESEARCH_OS_PROGRESS.md](docs/RESEARCH_OS_PROGRESS.md)** — the full
+> engineering report: architecture, the tree-reconstruction and reconciliation
+> problems, measured invariants, what is implemented, and what is not. Start
+> there if you want to understand the project rather than run it.
+
+**Status: working research prototype — not production-ready.** A chat node on
+the canvas *is* a Claude Code session, bound to a project directory, staying
+that same session across restarts; you explicitly **connect** Claude Code
+(which drives Claude Code's own login and never stores a credential); and the
+session is reconstructed into a chronological thread plus file, search and
+command provenance.
 
 ```
 Project folder
@@ -16,9 +24,10 @@ Project folder
      └── [Chat C] ── Claude session C
 ```
 
-Everything else — context packaging, MCP, the knowledge graph, file
-provenance, multiple providers — is deliberately not here yet. Phase 1 exists
-to make the session model correct before anything is built on top of it.
+Deliberately **not** here yet: full tool-result output, Markdown rendering,
+branch visualisation, list virtualization, filesystem/Git truth, MCP, the
+knowledge graph, and multiple providers. The session model was made correct
+first, before anything was built on top of it.
 
 ## Getting started
 
@@ -183,9 +192,20 @@ Derived from structured fields only — nothing is parsed out of prose.
 | `Read.input.file_path` | READ |
 | `Edit` / `NotebookEdit` | MODIFY |
 | `Write.toolUseResult.type` | **CREATE** or **MODIFY** — Claude records which |
-| `Bash` / `PowerShell` `.input.command` | EXECUTE |
 
-Two rules keep this from inventing history:
+Files, searches and commands are three **sibling** categories, never nested:
+
+```
+Grep("auth") in auth.js   does NOT prove   auth.js was read
+Bash("npm test")          does NOT prove   package.json changed
+```
+
+A search records what Claude looked for; a command records what Claude ran and
+its exit code — the log never says which files a command touched. Only file
+tools produce a file operation, and the test suite asserts a Grep or a Bash can
+never create a file entry.
+
+Two further rules keep this from inventing history:
 
 - **A failed tool returns a STRING, not an object.** `is_error` and the value's
   shape are both checked before any structured read, so a failed `Write` never
@@ -252,16 +272,30 @@ app/main/claude/locate.js  finding claude, and its conversation store
 app/main/claude/auth.js    ClaudeAuth: status / login / verify — talks to the CLI
 app/main/claude/connection.js  the Research OS connection state machine
 app/main/claude/reader.js  Claude's session log, read and cached
-app/main/claude/tree.js    records -> conversation tree, branches
+app/main/claude/tree.js    records -> conversation tree, forks, retained set
 app/main/claude/conversation.js  chain -> logical messages
-app/main/claude/tools.js   tool events, provenance, path canonicalisation
+app/main/claude/tools.js   tool events, path canonicalisation
+app/main/claude/observation.js   stream-json -> observations
+app/main/claude/reconcile.js     live + committed, joined on uuid
+app/main/claude/canonical.js     buildCanonicalSession — ONE semantic model
+app/main/claude/provenance.js    files / searches / commands
+app/main/claude/sessionwatch.js  external change detection
 app/main/claude/openin.js  resume this session in a terminal
 app/main/claude/session.js one process, stream-json over stdio
 app/main/claude/manager.js create / open / send / close — owns the 1:1 rule
 app/preload.js             contextBridge
-app/renderer/ConnectionPanel.tsx  the four connection states
-app/renderer/              React canvas
+app/renderer/App.tsx             canvas, nodes, project picker
+app/renderer/ChatInspector.tsx   Thread / Activity / Files / Branches
+app/renderer/ConnectionPanel.tsx the four connection states
+app/renderer/sessionStore.mjs    one snapshot per chat, shared by every view
+app/renderer/thread.mjs          canonical -> thread items + tool rows
+app/renderer/activity.mjs        canonical -> searches + commands
+app/renderer/files.mjs           canonical -> file rows, status vocabulary
 ```
+
+The renderer transforms are plain ESM with hand-written `.d.mts` types, so
+`node --test` can exercise them without a DOM. They are pure: they choose words,
+never facts.
 
 The renderer runs sandboxed with context isolation and no Node integration. It
 cannot touch the filesystem or spawn anything; picking a folder is a native
@@ -283,10 +317,12 @@ setting(key, value, updated_at)   -- app state only; never a credential
 ## Testing
 
 ```bash
-npm test               # 76 acceptance tests, offline, no Claude, ~13s
-npm run test:e2e       # real Claude Code sessions
-npm run test:electron  # 25 checks driving the real app over DevTools protocol
-npm run test:connect   # 13 checks of the real Connect flow, throwaway config dir
+npm test               # 307 unit/acceptance tests, offline, no Claude needed
+npm run typecheck      # tsc
+npm run build          # vite production build
+npm run test:electron  # 97 checks driving the real app over the DevTools protocol
+npm run test:e2e       # real Claude Code sessions        (needs Claude)
+npm run test:connect   # the real Connect flow            (needs Claude)
 ```
 
 `npm test` runs against `test/fake-claude.js`, a stand-in that reproduces the
@@ -294,49 +330,36 @@ three CLI behaviours the manager depends on — including that a conversation
 only exists after a turn. That is what makes it cheap to assert the awkward
 cases (resume failure, restart, concurrency) on every run.
 
-The other three are opt-in because they drive real processes and spend a little
-of your Claude subscription (one short turn per chat created).
-`test:auth-flow` opens a real browser tab against a throwaway
+`test:e2e` and `test:connect` are opt-in because they drive real processes and
+spend a little of your Claude subscription (one short turn per chat created).
+`test:connect` opens a real browser tab against a throwaway
 `CLAUDE_CONFIG_DIR` and cancels; your real login is never touched.
 
-### Known limitation on this machine
+`test:electron` needs a build first (`npm run build`) — it drives the built
+renderer against a throwaway database and a throwaway `CLAUDE_CONFIG_DIR`, so it
+never touches your real workspace or your real Claude login.
 
-`node test/e2e-phase1.js` currently reports **21 passed, 0 failed, 3
-unverified**. The three unverified checks are the ones that need Claude to
-*answer*:
+### If `test:e2e` cannot create sessions
+
+`npm run test:e2e` needs Claude to actually *answer*. If your account cannot run
+Claude Code, those checks report the access failure instead of creating
+sessions — for example:
 
 ```
 Your organization has disabled Claude subscription access for Claude Code
 · Use an Anthropic API key instead, or ask your admin to enable access
 ```
 
-Diagnosis: this is **not** a Research OS problem. The same 403 appears with the
-standalone CLI and the desktop-bundled CLI, with a scrubbed environment and an
-inherited one — four for four, including a plain terminal. `claude auth status`
-reports `loggedIn: true` with `subscriptionType: "pro"`, while the account
-profile says `claude_max`: the stored token predates the current subscription.
+This is an account/entitlement condition, not a Research OS failure: the same
+error appears from a plain terminal with the standalone CLI. Note that `claude
+auth status` can report `loggedIn: true` while turns still fail — being signed
+in is not the same as being allowed to run, which is exactly why Connect
+verifies with a real request.
 
-Since authentication now gates chat creation, `npm run test:e2e` will report
-the access failure instead of creating sessions while the account is blocked.
-Session identity itself stays fully covered by `npm test`, and was verified
-against the real binary before the block was diagnosed (21 passed, 0 failed).
-
-To fix, as the admin of your own organisation:
-
-```bash
-claude auth logout
-```
-
-```bash
-claude auth login
-```
-
-Then check whether `subscriptionType` becomes `max`, and whether a turn
-succeeds:
-
-```bash
-claude auth status
-```
+Session identity itself is fully covered by `npm test`, which needs no Claude
+account at all. If a stored token has gone stale relative to your current
+subscription, signing out and back in through Claude Code's own commands
+(`claude auth logout`, then `claude auth login`) refreshes it.
 
 ## `reference/`
 

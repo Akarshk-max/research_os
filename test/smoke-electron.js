@@ -120,7 +120,62 @@ async function main(){
     { type: "assistant", uuid: "s4", parentUuid: "s3", sessionId: SEED_SESSION, cwd: projectDir,
       timestamp: "2026-01-01T00:00:00.000Z",
       message: { id: "m2", role: "assistant", content: [{ type: "text", text: "Created it." }] } },
-    { type: "last-prompt", sessionId: SEED_SESSION, leafUuid: "s4",
+    /* A search and a command, so the Activity tab has something real to
+       render — and so the boundary against Files stays under test. */
+    { type: "assistant", uuid: "s5", parentUuid: "s4", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:04.000Z",
+      message: { id: "m3", role: "assistant", content: [{ type: "tool_use", id: "t2",
+                 name: "Glob", input: { pattern: "**/*.txt" } }] } },
+    { type: "user", uuid: "s6", parentUuid: "s5", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:05.000Z",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2",
+                                           content: "ok", is_error: false }] },
+      toolUseResult: { filenames: [madeFile, path.join(projectDir, "other.txt")],
+                       numFiles: 2, totalMatches: 2, truncated: false } },
+    { type: "assistant", uuid: "s7", parentUuid: "s6", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:06.000Z",
+      message: { id: "m4", role: "assistant", content: [{ type: "tool_use", id: "t3",
+                 name: "Bash", input: { command: "rm -f " + madeFile + " && echo done" } }] } },
+    { type: "user", uuid: "s8", parentUuid: "s7", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:07.000Z",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3",
+                                           content: "done", is_error: false }] },
+      toolUseResult: { stdout: "done", stderr: "", interrupted: false, isImage: false } },
+    /* A file read, a search, and a failure — so the Thread is exercised with
+       every kind of argument it has to present: a path, a pattern, a command,
+       and a tool that is none of those. */
+    { type: "assistant", uuid: "s9", parentUuid: "s8", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:08.000Z",
+      /* TWO tool calls in ONE assistant message — the parallel case must stay
+         one turn carrying two tools, never two assistant turns. */
+      message: { id: "m5", role: "assistant", content: [
+                 { type: "tool_use", id: "t4", name: "Read", input: { file_path: madeFile } },
+                 { type: "tool_use", id: "t5", name: "Grep",
+                   input: { pattern: "authenticate", path: projectDir,
+                            output_mode: "content" } }] } },
+    { type: "user", uuid: "s10", parentUuid: "s9", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:09.000Z",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t4",
+                                           content: "ok", is_error: false }] },
+      toolUseResult: { type: "text", file: { filePath: madeFile, numLines: 14 } } },
+    { type: "user", uuid: "s11", parentUuid: "s10", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:11.000Z",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t5",
+                                           content: "ok", is_error: false }] },
+      toolUseResult: { mode: "content", numFiles: 0, filenames: [], numLines: 7 } },
+    /* Deliberately a tool that is neither a file, a search nor a command: it
+       proves the generic card renders AND that a failure is visible, without
+       touching file provenance. */
+    { type: "assistant", uuid: "s12", parentUuid: "s11", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:12.000Z",
+      message: { id: "m7", role: "assistant", content: [{ type: "tool_use", id: "t6",
+                 name: "WebFetch", input: { url: "https://example.invalid/docs" } }] } },
+    { type: "user", uuid: "s13", parentUuid: "s12", sessionId: SEED_SESSION, cwd: projectDir,
+      timestamp: "2026-01-01T00:00:13.000Z",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t6",
+                                           content: "error", is_error: true }] },
+      toolUseResult: "Error: could not resolve host" },
+    { type: "last-prompt", sessionId: SEED_SESSION, leafUuid: "s13",
       lastPrompt: "Create a file called made.txt" },
     { type: "ai-title", sessionId: SEED_SESSION, aiTitle: "Create made.txt" }
   ];
@@ -129,6 +184,24 @@ async function main(){
   const seededChat = seedDb.insertChat({
     id: "ch_seed", projectId: seededProject.id, title: "Chat 1",
     provider: "claude-code", sessionId: SEED_SESSION, cwd: projectDir, x: 20, y: 20 });
+
+  /* A second node, so the canvas is exercised with more than one session. One
+     store serves both: each node shows its OWN Claude title, and opening one
+     panel must not show the other's thread. */
+  const SECOND_SESSION = "11111111-2222-3333-4444-555555555555";
+  fs.writeFileSync(path.join(logDir, SECOND_SESSION + ".jsonl"),
+    [{ type: "user", uuid: "q1", parentUuid: null, sessionId: SECOND_SESSION,
+       cwd: projectDir, timestamp: "2026-01-02T00:00:00.000Z",
+       message: { role: "user", content: "Count the tests" } },
+     { type: "assistant", uuid: "q2", parentUuid: "q1", sessionId: SECOND_SESSION,
+       cwd: projectDir, timestamp: "2026-01-02T00:00:01.000Z",
+       message: { id: "n1", role: "assistant",
+                  content: [{ type: "text", text: "There are twelve." }] } },
+     { type: "ai-title", sessionId: SECOND_SESSION, aiTitle: "Count the tests" }
+    ].map(r => JSON.stringify(r)).join("\n") + "\n");
+  seedDb.insertChat({
+    id: "ch_second", projectId: seededProject.id, title: "Chat 2",
+    provider: "claude-code", sessionId: SECOND_SESSION, cwd: projectDir, x: 300, y: 20 });
   seedDb.close();
 
   const electron = path.join(__dirname, "..", "node_modules", "electron", "dist", "electron.exe");
@@ -195,8 +268,9 @@ async function main(){
 
     const after = await cdp.eval("window.ros.chats.list({ projectId: " + pid + " })");
     check("no NEW chat node was created",
-          Array.isArray(after) && after.length === 1 && after[0].id === "ch_seed",
-          "only the seeded chat should remain: " + JSON.stringify(after.map(c => c.id)));
+          Array.isArray(after) &&
+          JSON.stringify(after.map(c => c.id)) === JSON.stringify(["ch_seed", "ch_second"]),
+          "only the seeded chats should remain: " + JSON.stringify(after.map(c => c.id)));
 
     /* ------------------------- reconstruction, through the real bridge */
     console.log("\n  reading the Claude session back through IPC…");
@@ -216,8 +290,9 @@ async function main(){
           "results must be summarised, not shipped whole");
 
     const activity = await cdp.eval("window.ros.chats.activity({ chatId: 'ch_seed' })");
-    check("tool activity is available over IPC", (activity?.events || []).length === 1,
-          JSON.stringify(activity).slice(0, 140));
+    /* the seed runs six tools: Write, Glob, Bash, Read, Grep and a failed WebFetch */
+    check("tool activity is available over IPC", (activity?.events || []).length === 6,
+          "events=" + (activity?.events || []).length);
     check("the tool name and call id survive",
           activity?.events?.[0]?.toolName === "Write" && !!activity?.events?.[0]?.toolCallId);
 
@@ -251,6 +326,17 @@ async function main(){
           JSON.stringify(canon.tools.map(t => t.toolUseId)));
     check("file provenance survives into the canonical session",
           (canon.files?.created || []).length === 1);
+    /* Commands are a sibling of files, not a kind of file provenance: the log
+       records the command and its exit code, never which files it touched. */
+    check("canonical.commands is a top-level category",
+          Array.isArray(canon.commands), JSON.stringify(Object.keys(canon || {})));
+    check("canonical.files.executed is gone",
+          canon.files?.executed === undefined,
+          JSON.stringify(Object.keys(canon.files || {})));
+    check("every command names its tool and carries a status",
+          canon.commands.every(c => typeof c.toolName === "string" &&
+                                    typeof c.status === "string"),
+          JSON.stringify(canon.commands.map(c => c.toolName)));
     check("a revision is present and positive", canon.revision >= 1, String(canon.revision));
 
     /* Rebuilding unchanged state must not move the revision. */
@@ -332,8 +418,10 @@ async function main(){
           JSON.stringify(thread.texts));
     check("the assistant's reply is in the same thread",
           thread.texts.some(t => /Created it\./.test(t)), JSON.stringify(thread.texts));
-    check("the tool appears exactly once", thread.tools === 1, "tools=" + thread.tools);
-    check("the tool is the Write call", thread.toolNames[0] === "Write",
+    check("each tool appears exactly once", thread.tools === 6, "tools=" + thread.tools);
+    check("the thread shows every tool the session called",
+          JSON.stringify(thread.toolNames) ===
+            JSON.stringify(["Write", "Glob", "Bash", "Read", "Grep", "WebFetch"]),
           JSON.stringify(thread.toolNames));
     check("Claude's own title is the panel header", thread.title === "Create made.txt",
           thread.title);
@@ -351,6 +439,78 @@ async function main(){
     check("the tool renders inside its assistant message",
           placement.insideTurn && placement.turnIsAssistant, JSON.stringify(placement));
     check("no tool is rendered outside a message", placement.strayTools === 0);
+
+    /* ---- legible tool evidence in the thread ---- */
+
+    const cards = await cdp.eval(`(() => {
+      const rows = [...document.querySelectorAll(".thread .tool")].map(el => ({
+        name: (el.querySelector(".tool-name") || {}).textContent || "",
+        status: (el.querySelector(".prov-status") || {}).textContent || "",
+        statusClass: (el.querySelector(".prov-status") || {}).className || "",
+        time: (el.querySelector(".tool-time") || {}).textContent || "",
+        arg: (el.querySelector(".tool-arg") || {}).textContent || "",
+        argClass: (el.querySelector(".tool-arg") || {}).className || "",
+        argTitle: (el.querySelector(".tool-arg") || {}).title || "",
+        result: [...el.querySelectorAll(".tool-result span")].map(x => x.textContent),
+        turnTools: el.closest(".turn")
+          ? el.closest(".turn").querySelectorAll(".tool").length : 0
+      }));
+      return { rows, turnTimes: [...document.querySelectorAll(".turn-time")].map(e => e.textContent) };
+    })()`);
+    const card = (n) => cards.rows.find(r => r.name === n) || {};
+
+    /* the defect this milestone exists to fix: a command is not a path */
+    const bash = card("Bash");
+    check("a command keeps its beginning, not its last path segments",
+          bash.arg.startsWith("rm -f "), "arg=" + JSON.stringify(bash.arg));
+    check("the command is not front-truncated",
+          !bash.arg.startsWith("…"), bash.arg);
+    check("a command is presented as a command",
+          /command/.test(bash.argClass), bash.argClass);
+
+    check("a file tool shows a readable path",
+          /made\.txt$/.test(card("Read").arg), card("Read").arg);
+    check("a search tool shows its pattern, not its scope path",
+          card("Grep").arg === "authenticate", card("Grep").arg);
+    check("a tool with no specialised renderer still shows its argument",
+          card("WebFetch").arg.startsWith("https://example.invalid"), card("WebFetch").arg);
+
+    /* status, in the SAME words Files and Activity use */
+    check("every tool reports a status",
+          cards.rows.every(r => r.status.length > 0),
+          JSON.stringify(cards.rows.map(r => r.name + ":" + r.status)));
+    check("a completed tool reads confirmed", card("Read").status === "confirmed",
+          card("Read").status);
+    check("a failed tool reads failed", card("WebFetch").status === "failed",
+          card("WebFetch").status);
+    check("the failure carries its styling class",
+          /prov-status bad/.test(card("WebFetch").statusClass), card("WebFetch").statusClass);
+
+    /* lightweight result evidence — availability, never the output */
+    check("a Read reports its recorded line count",
+          card("Read").result.includes("14 lines"), JSON.stringify(card("Read").result));
+    check("a command reports that output was recorded",
+          card("Bash").result.includes("stdout"), JSON.stringify(card("Bash").result));
+    check("no tool output text is rendered",
+          !/done/.test(card("Bash").result.join(" ")),
+          JSON.stringify(card("Bash").result));
+
+    /* timestamps */
+    check("each tool shows a wall-clock time",
+          cards.rows.every(r => /^\d{2}:\d{2}:\d{2}$/.test(r.time)),
+          JSON.stringify(cards.rows.map(r => r.time)));
+    check("turns show a wall-clock time too",
+          cards.turnTimes.length > 0 &&
+          cards.turnTimes.every(t => /^\d{2}:\d{2}:\d{2}$/.test(t)),
+          JSON.stringify(cards.turnTimes));
+
+    /* parallel tools stay one turn */
+    check("two tools called by one message stay in ONE turn",
+          card("Read").turnTools === 2 && card("Grep").turnTools === 2,
+          "Read=" + card("Read").turnTools + " Grep=" + card("Grep").turnTools);
+    check("and each keeps its own status and argument",
+          card("Read").arg !== card("Grep").arg &&
+          card("Read").status === "confirmed" && card("Grep").status === "confirmed");
 
     /* React identity: every rendered turn must be keyed by a session uuid, so
        closing and reopening reproduces exactly the same thread. */
@@ -376,17 +536,29 @@ async function main(){
           reopened.before + " -> " + reopened.after);
 
     /* Auto-scroll affordance: scrolled away from the bottom, the reader is not
-       dragged back down. */
+       dragged back down.
+       The tolerance is deliberate. The thread is a real overflowing container
+       now, and Chrome's scroll anchoring nudges scrollTop by a pixel or two as
+       the tool cards settle. What must never happen is a jump to the BOTTOM,
+       so that is what this asserts — against a container that actually
+       scrolls, which before this seed grew it never did. */
     const scrolling = await cdp.eval(`(async () => {
       const box = document.querySelector(".thread");
       box.scrollTop = 0;
       box.dispatchEvent(new Event("scroll", { bubbles: true }));
       await new Promise(r => setTimeout(r, 150));
-      const stayed = box.scrollTop === 0;
-      return { stayed, hasPill: !!document.querySelector(".new-below") };
+      const bottom = box.scrollHeight - box.clientHeight;
+      return { hasPill: !!document.querySelector(".new-below"),
+               scrollTop: box.scrollTop, bottom,
+               scrolls: bottom > 20,
+               nearTop: box.scrollTop < 20,
+               atBottom: bottom > 0 && box.scrollTop >= bottom - 2 };
     })()`);
+    check("the thread really is scrollable, so this is not a vacuous check",
+          scrolling.scrolls === true, JSON.stringify(scrolling));
     check("a reader scrolled up is not forced back to the bottom",
-          scrolling.stayed === true);
+          scrolling.nearTop === true && scrolling.atBottom === false,
+          JSON.stringify(scrolling));
 
     /* Stale-snapshot protection, exercised against the live bridge. */
     const stale = await cdp.eval(`(async () => {
@@ -430,6 +602,111 @@ async function main(){
           /prov-status ok/.test(filesTab.ops[0]?.[0]?.kind || ""),
           filesTab.ops[0]?.[0]?.kind);
     check("the Files view shows no raw uuid", !/[0-9a-f]{8}-[0-9a-f]{4}-/.test(filesTab.text));
+
+    /* ---- the Activity tab: searches and commands, apart from Files ---- */
+    const act = await cdp.eval(`(async () => {
+      const tab = [...document.querySelectorAll(".tabs button")]
+        .find(b => b.textContent.trim().indexOf("activity") === 0);
+      window.__click(tab);
+      await window.__wait(".act-card");
+      const toggle = [...document.querySelectorAll(".act-toggle")]
+        .find(b => /matched path/.test(b.textContent));
+      if (toggle) window.__click(toggle);
+      await new Promise(r => setTimeout(r, 150));
+      const cards = [...document.querySelectorAll(".act-card")];
+      return {
+        cards: cards.length,
+        heads: [...document.querySelectorAll(".files-head")].map(h => h.textContent),
+        kinds: cards.map(c => (c.querySelector(".act-kind") || {}).textContent),
+        statuses: cards.map(c => (c.querySelector(".prov-status") || {}).textContent),
+        pattern: (document.querySelector(".act-pattern") || {}).textContent,
+        command: (document.querySelector(".act-command") || {}).textContent,
+        matches: document.querySelectorAll(".act-matches .file").length,
+        text: (document.querySelector(".section") || {}).textContent || ""
+      };
+    })()`);
+
+    check("the Activity tab renders the searches and the command", act.cards === 3,
+          "cards=" + act.cards);
+    check("both categories are headed separately",
+          act.heads.some(h => /SEARCHES/.test(h)) && act.heads.some(h => /COMMANDS/.test(h)),
+          JSON.stringify(act.heads));
+    check("the search shows its kind and the command its tool",
+          JSON.stringify(act.kinds) === JSON.stringify(["Glob", "Grep", "Bash"]),
+          JSON.stringify(act.kinds));
+    check("the search pattern is shown", act.pattern === "**/*.txt", act.pattern);
+    check("the command is shown", /rm -f/.test(act.command || ""),
+          (act.command || "").slice(0, 60));
+    check("both report a status", act.statuses.every(s => s === "confirmed"),
+          JSON.stringify(act.statuses));
+    check("matched paths are listed under the SEARCH", act.matches === 2,
+          "matches=" + act.matches);
+    check("the Activity view shows no raw uuid",
+          !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/.test(act.text));
+
+    /* The boundary: the Glob matched made.txt AND other.txt, and the Bash
+       command names made.txt — but only the Write actually operated on a
+       file, so Files must show exactly one row and never other.txt. */
+    const boundary = await cdp.eval(`(async () => {
+      const tab = [...document.querySelectorAll(".tabs button")]
+        .find(b => b.textContent.trim().indexOf("files") === 0);
+      window.__click(tab);
+      await window.__wait(".prov");
+      const t = (document.querySelector(".section") || {}).textContent || "";
+      return { rows: document.querySelectorAll(".prov").length,
+               mentionsOther: /other\.txt/.test(t),
+               mentionsCommand: /rm -f/.test(t),
+               hasExecutedHeading: /EXECUTED/.test(t) };
+    })()`);
+    check("Files shows only the file that was operated on", boundary.rows === 1,
+          "rows=" + boundary.rows);
+    check("a Glob-matched-only file never becomes a file entry",
+          boundary.mentionsOther === false);
+    check("a command naming a file never becomes a file entry",
+          boundary.mentionsCommand === false);
+    check("commands no longer live in the Files tab",
+          boundary.hasExecutedHeading === false);
+
+    /* ---- two nodes, one session store ---- */
+
+    /* Each node carries its OWN Claude-derived title. Both titles come from
+       the same shared store the panel reads, so a node and its panel cannot
+       disagree, and a second node costs no second listener. */
+    const canvas = await cdp.eval(`(async () => {
+      await window.__wait(".node .node-title");
+      const titles = [...document.querySelectorAll(".node .node-title")]
+        .map(n => n.textContent.trim());
+      return { count: document.querySelectorAll(".node").length, titles };
+    })()`);
+    check("both chat nodes are on the canvas", canvas.count === 2,
+          "nodes=" + canvas.count);
+    check("each node shows its own session's title",
+          JSON.stringify(canvas.titles) ===
+            JSON.stringify(["Create made.txt", "Count the tests"]),
+          JSON.stringify(canvas.titles));
+
+    /* Opening the other node must show the other thread — the store is keyed
+       by chat, and no history may leak between panels. */
+    const switched = await cdp.eval(`(async () => {
+      window.__down([...document.querySelectorAll(".node")][1]);
+      await window.__wait(".thread-panel");
+      for (let i = 0; i < 60; i++){
+        const t = (document.querySelector(".thread") || {}).textContent || "";
+        if (/twelve/.test(t)) break;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      const text = (document.querySelector(".thread") || {}).textContent || "";
+      const head = (document.querySelector(".panel-head") || {}).textContent || "";
+      return { showsSecond: /twelve/.test(text),
+               leaksFirst: /made\.txt/.test(text),
+               title: /Count the tests/.test(head) };
+    })()`);
+    check("selecting the other node shows the other session's thread",
+          switched.showsSecond === true);
+    check("no thread content leaks between panels",
+          switched.leaksFirst === false);
+    check("the panel head follows the selected session",
+          switched.title === true);
 
     /* Errors must arrive as rejections carrying their classification, not as
        silently swallowed values. */

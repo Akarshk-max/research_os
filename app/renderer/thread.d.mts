@@ -4,7 +4,8 @@
  * without a renderer or a DOM; these declarations give the TSX side real
  * types without loosening the compiler for the whole renderer. */
 
-import type { CanonicalSession, CanonicalTool, BlockRef, EventState } from "./types";
+import type { CanonicalSession, CanonicalTool, BlockRef, EventState,
+              FileStatus } from "./types";
 
 /** One logical message in the thread, with the tools it called attached. */
 export interface ThreadItem {
@@ -42,3 +43,41 @@ export function buildThread(session: CanonicalSession | null):
 
 export function toolLabel(tool: CanonicalTool | null | undefined): string;
 export function toolStatus(tool: CanonicalTool | null | undefined): string;
+
+/** Which end of the argument identifies it — decided by the input key the
+ *  canonical tool carries, never by the tool's name. */
+export type ToolArgKind = "path" | "command" | "search" | "head";
+
+/** One readable line of tool activity. Presentation only. */
+export interface ToolRow {
+  key: string | null;
+  name: string;
+  argKind: ToolArgKind | null;
+  /** what is shown — head-clipped, or tail-shortened for a path */
+  arg: string;
+  /** the complete canonical value (already 200-char clipped upstream) */
+  argFull: string;
+  clipped: boolean;
+  /** the same vocabulary Files and Activity use */
+  status: FileStatus;
+  statusKind: string;
+  statusLabel: string;
+  statusTitle: string;
+  /** AVAILABILITY of recorded output — e.g. ["14 lines", "stdout"]. Never the
+   *  output itself. */
+  result: string[];
+  state: EventState | null;
+  pending: boolean;
+  isError: boolean;
+  at: string | null;
+  /** local wall-clock, "14:32:18" */
+  time: string | null;
+}
+
+export function buildToolRow(
+  tool: CanonicalTool | null | undefined,
+  options?: { argChars?: number; timeZone?: string }): ToolRow;
+
+export function formatTime(
+  iso: string | null | undefined,
+  options?: { timeZone?: string }): string | null;

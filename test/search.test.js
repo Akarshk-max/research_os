@@ -317,7 +317,7 @@ test("N — a Bash command containing grep stays a command", () => {
     result(U(3), U(2), "t1", { stdout: "", stderr: "", interrupted: false, isImage: false })
   ]).session();
   assert.equal(s.searches.length, 0, "command strings are never parsed into searches");
-  assert.equal(s.files.executed.length, 1);
+  assert.equal(s.commands.length, 1);
   assert.equal(s.files.files.length, 0);
 });
 
@@ -329,8 +329,8 @@ test("O — a PowerShell command containing Select-String stays a command", () =
     result(U(3), U(2), "t1", { stdout: "", stderr: "", interrupted: false })
   ]).session();
   assert.equal(s.searches.length, 0);
-  assert.equal(s.files.executed.length, 1);
-  assert.equal(s.files.executed[0].toolName, "PowerShell");
+  assert.equal(s.commands.length, 1);
+  assert.equal(s.commands[0].toolName, "PowerShell");
 });
 
 test("P — the same tools always produce the same searches", () => {

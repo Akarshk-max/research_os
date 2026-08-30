@@ -20,11 +20,12 @@ const path = require("node:path");
 
 const WIN = process.platform === "win32";
 
-/* Claude reports absolute paths but does not normalise them: the same file
-   appeared as both `C:\Users\LONGNA~1\...` and `C:\Users\Long Name\...`
-   inside one session. realpath resolves 8.3 short names and symlinks; when the
-   file no longer exists it cannot, so the resolved form is kept and the caller
-   is told the difference. */
+/* Claude reports absolute paths but does not normalise them: one real session
+   referred to the same file by both its Windows 8.3 short form
+   (`C:\Users\LONGNA~1\...`) and its long form (`C:\Users\Long Name\...`).
+   realpath resolves 8.3 short names and symlinks; when the file no longer
+   exists it cannot, so the resolved form is kept and the caller is told the
+   difference. */
 function canonicalPath(p){
   if (!p || typeof p !== "string") return null;
   let out;

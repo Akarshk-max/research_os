@@ -170,6 +170,29 @@ header .auth .auth-line { margin: 0; }
 .prov-status.bad     { color: var(--bad); }
 .prov-status.pending { color: var(--warn); }
 .prov-status.warn    { color: var(--warn); }
+
+/* -------------------------------------------------- searches & commands
+   Same panel vocabulary as file provenance — one card per activity, the
+   status treated identically — so the three categories read as siblings
+   without merging. */
+.act-card {
+  margin: 0 0 10px; padding: 6px 8px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+}
+.act-card.bad { border-color: var(--bad); }
+.act-line { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.act-kind { color: var(--accent); font-size: 12px; }
+.act-card.bad .act-kind { color: var(--bad); }
+.act-pattern { font-size: 12px; margin-top: 3px; }
+.act-command {
+  font-size: 12px; margin-top: 3px; white-space: pre-wrap;
+  overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto;
+}
+.act-toggle { font-size: 11px; padding: 2px 0; }
+.act-matches {
+  margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--line);
+  max-height: 30vh; overflow-y: auto;
+}
 .file { font-size: 12px; padding: 1px 0; }
 .file.bad { color: var(--bad); }
 
@@ -196,6 +219,12 @@ header .auth .auth-line { margin: 0; }
   text-transform: uppercase; letter-spacing: .06em;
 }
 .turn.assistant .turn-role { color: var(--accent); }
+/* The turn's clock, pushed to the end so the speaker still reads first. */
+.turn-role { display: flex; gap: 0; align-items: baseline; }
+.turn-time {
+  margin-left: auto; text-transform: none; letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
 .turn.bad .turn-role { color: var(--bad); }
 .turn-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 
@@ -213,19 +242,31 @@ header .auth .auth-line { margin: 0; }
 .turn.continued { margin-top: -10px; }
 .turn.continued .turn-role:empty { display: none; }
 
-/* A tool is one line inside the message that called it. Never its output. */
+/* A tool inside the message that called it: what it was, how it ended, when.
+   Never its output. */
 .tool {
-  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
-  margin-top: 5px; padding: 4px 8px; font-size: 12px;
+  margin-top: 5px; padding: 5px 8px; font-size: 12px;
   background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  border-left-width: 2px;
 }
-.tool.bad { border-color: var(--bad); }
-.tool.pending { border-color: var(--warn); }
+/* The status drives the edge, so failures and unfinished work are findable by
+   eye in a long thread. Same four states as Files and Activity. */
+.tool.bad { border-left-color: var(--bad); }
+.tool.pending { border-left-color: var(--warn); }
+.tool.warn { border-left-color: var(--warn); }
+.tool.ok { border-left-color: var(--accent); }
+
+.tool-line { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .tool-name { color: var(--fg); }
-.tool-status { color: var(--accent); font-size: 11px; text-transform: lowercase; }
-.tool.bad .tool-status { color: var(--bad); }
-.tool.pending .tool-status { color: var(--warn); }
-.tool-arg { color: var(--dim); overflow-wrap: anywhere; }
+/* The clock sits at the end of the line, out of the way of the reading order. */
+.tool-time { margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }
+.tool-arg {
+  color: var(--dim); overflow-wrap: anywhere; margin-top: 3px; line-height: 1.4;
+}
+/* A command reads left to right and keeps its head; a path is identified by
+   its tail. Both stay on one visual block. */
+.tool-arg.command, .tool-arg.search { color: var(--fg); }
+.tool-result { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 3px; font-size: 11px; }
 
 /* Shown only when the reader has scrolled away from the bottom, so new
    activity is never yanked under their eyes. */
