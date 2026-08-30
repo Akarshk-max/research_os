@@ -277,6 +277,127 @@ async function main(){
       "window.ros.chats.session({ chatId: 'ch_seed' }).then(s => JSON.stringify(s).includes('.claude'))");
     check("the canonical session leaks no Claude config path", leak === false);
 
+    /* ---- the continuous thread, driven through the real DOM ---- */
+    /* A tiny poller in the page: React renders asynchronously, so every DOM
+       assertion waits for the element rather than for a fixed delay. */
+    const PAGE_HELPERS = `
+      window.__wait = (sel, ms = 8000) => new Promise((res, rej) => {
+        const t0 = Date.now();
+        const tick = () => {
+          const el = document.querySelector(sel);
+          if (el) return res(el);
+          if (Date.now() - t0 > ms) return rej(new Error("timeout waiting for " + sel));
+          setTimeout(tick, 50);
+        };
+        tick();
+      });
+      window.__click = (el) => el.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+      window.__down = (el) => el.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+      true;`;
+    await cdp.eval(PAGE_HELPERS);
+
+    const opened = await cdp.eval(`(async () => {
+      const row = await window.__wait(".recent .row");
+      window.__click(row);
+      const node = await window.__wait(".node");
+      window.__down(node);
+      await window.__wait(".thread-panel");
+      await window.__wait(".turn");
+      return true;
+    })()`);
+    check("the chat node opens a thread panel", opened === true);
+
+    const thread = await cdp.eval(`(() => {
+      const turns = [...document.querySelectorAll(".thread .turn")];
+      const box = document.querySelector(".thread");
+      return {
+        turns: turns.length,
+        kinds: turns.map(t => t.className.replace("turn", "").trim()),
+        texts: turns.map(t => (t.querySelector(".turn-text") || {}).textContent || ""),
+        tools: document.querySelectorAll(".thread .tool").length,
+        toolNames: [...document.querySelectorAll(".thread .tool-name")].map(e => e.textContent),
+        title: (document.querySelector(".panel-head strong") || {}).textContent,
+        overflowY: box ? getComputedStyle(box).overflowY : null,
+        scrollable: box ? box.scrollHeight >= box.clientHeight : false,
+        html: document.querySelector(".thread").innerHTML.length
+      };
+    })()`);
+
+    check("the whole session renders as one thread", thread.turns >= 2,
+          "turns=" + thread.turns + " kinds=" + JSON.stringify(thread.kinds));
+    check("the user's message is in the thread",
+          thread.texts.some(t => /Create a file called made.txt/.test(t)),
+          JSON.stringify(thread.texts));
+    check("the assistant's reply is in the same thread",
+          thread.texts.some(t => /Created it\./.test(t)), JSON.stringify(thread.texts));
+    check("the tool appears exactly once", thread.tools === 1, "tools=" + thread.tools);
+    check("the tool is the Write call", thread.toolNames[0] === "Write",
+          JSON.stringify(thread.toolNames));
+    check("Claude's own title is the panel header", thread.title === "Create made.txt",
+          thread.title);
+    check("the thread is a real scroll container", thread.overflowY === "auto",
+          String(thread.overflowY));
+
+    /* Tools must be rendered INSIDE the message that called them, not in a
+       separate list — that placement is the point of the milestone. */
+    const placement = await cdp.eval(`(() => {
+      const tool = document.querySelector(".thread .tool");
+      const turn = tool ? tool.closest(".turn") : null;
+      return { insideTurn: !!turn, turnIsAssistant: turn ? turn.classList.contains("assistant") : false,
+               strayTools: document.querySelectorAll(".tool:not(.turn .tool)").length };
+    })()`);
+    check("the tool renders inside its assistant message",
+          placement.insideTurn && placement.turnIsAssistant, JSON.stringify(placement));
+    check("no tool is rendered outside a message", placement.strayTools === 0);
+
+    /* React identity: every rendered turn must be keyed by a session uuid, so
+       closing and reopening reproduces exactly the same thread. */
+    const reopened = await cdp.eval(`(async () => {
+      const before = document.querySelectorAll(".thread .turn").length;
+      const beforeText = document.querySelector(".thread").textContent;
+      window.__click([...document.querySelectorAll(".panel-head .link")]
+        .find(b => b.textContent === "close"));
+      await new Promise(r => setTimeout(r, 200));
+      const gone = !document.querySelector(".thread-panel");
+      window.__down(document.querySelector(".node"));
+      await window.__wait(".turn");
+      await new Promise(r => setTimeout(r, 300));
+      const panels = document.querySelectorAll(".thread-panel").length;
+      return { before, after: document.querySelectorAll(".thread .turn").length,
+               gone, panels, sameText: beforeText === document.querySelector(".thread").textContent };
+    })()`);
+    check("closing the panel unmounts it", reopened.gone === true);
+    check("reopening shows exactly one panel", reopened.panels === 1,
+          "panels=" + reopened.panels);
+    check("reopening reproduces the same thread, not a doubled one",
+          reopened.after === reopened.before && reopened.sameText,
+          reopened.before + " -> " + reopened.after);
+
+    /* Auto-scroll affordance: scrolled away from the bottom, the reader is not
+       dragged back down. */
+    const scrolling = await cdp.eval(`(async () => {
+      const box = document.querySelector(".thread");
+      box.scrollTop = 0;
+      box.dispatchEvent(new Event("scroll", { bubbles: true }));
+      await new Promise(r => setTimeout(r, 150));
+      const stayed = box.scrollTop === 0;
+      return { stayed, hasPill: !!document.querySelector(".new-below") };
+    })()`);
+    check("a reader scrolled up is not forced back to the bottom",
+          scrolling.stayed === true);
+
+    /* Stale-snapshot protection, exercised against the live bridge. */
+    const stale = await cdp.eval(`(async () => {
+      const a = await window.ros.chats.session({ chatId: "ch_seed" });
+      const b = await window.ros.chats.session({ chatId: "ch_seed" });
+      return { same: a.revision === b.revision, monotonic: b.revision >= a.revision,
+               hashStable: a.contentHash === b.contentHash };
+    })()`);
+    check("repeat snapshots keep one revision and hash",
+          stale.same && stale.hashStable && stale.monotonic, JSON.stringify(stale));
+
     /* Errors must arrive as rejections carrying their classification, not as
        silently swallowed values. */
     const raised = await cdp.eval(

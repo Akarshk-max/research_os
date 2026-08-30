@@ -14,6 +14,11 @@ export default function App(){
   const [project, setProject] = useState<Project | null>(null);
   const [chats, setChats] = useState<Chat[]>([]);
   const [status, setStatus] = useState<Record<string, ChatStatus>>({});
+  /* Claude's own name for each session, read from the canonical session.
+     Research OS's database title ("Chat 3") is only the fallback for a
+     session that has not named itself yet. There is no second title
+     generator — this is the same value the inspector shows. */
+  const [titles, setTitles] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,8 +31,16 @@ export default function App(){
     window.ros.projects.list().then(setProjects).catch(() => {});
     /* Session state is pushed from the main process — a session that exits on
        its own must not need a click to be noticed. */
-    return window.ros.chats.onStatus((s) =>
+    const offStatus = window.ros.chats.onStatus((s) =>
       setStatus(prev => ({ ...prev, [s.chatId]: s })));
+    /* A session that renames itself — or is renamed by Claude Code running
+       outside Research OS — updates the node without a click. */
+    const offSession = window.ros.chats.onSessionUpdated((u) => {
+      window.ros.chats.session({ chatId: u.chatId })
+        .then(cs => setTitles(prev => ({ ...prev, [u.chatId]: cs.metadata.title })))
+        .catch(() => {});
+    });
+    return () => { offStatus(); offSession(); };
   }, []);
 
   const run = useCallback(async <T,>(label: string, fn: () => Promise<T>) => {
@@ -43,6 +56,13 @@ export default function App(){
     const entries = await Promise.all(
       list.map(c => window.ros.chats.status({ chatId: c.id })));
     setStatus(Object.fromEntries(entries.map(s => [s.chatId, s])));
+    /* Titles come from the canonical session, the same object the inspector
+       consumes, so a node and its panel can never disagree about a name. */
+    const named = await Promise.all(list.map(c =>
+      window.ros.chats.session({ chatId: c.id })
+        .then(cs => [c.id, cs.metadata.title] as const)
+        .catch(() => [c.id, c.title] as const)));
+    setTitles(Object.fromEntries(named));
   }, []);
 
   const openProject = useCallback(async (p: Project) => {
@@ -126,6 +146,7 @@ export default function App(){
           <ChatNode
             key={chat.id}
             chat={chat}
+            title={titles[chat.id]}
             status={status[chat.id]}
             selected={chat.id === selected}
             onSelect={() => setSelected(chat.id)}
@@ -155,8 +176,8 @@ export default function App(){
 }
 
 /* ---------------------------------------------------------------- node */
-function ChatNode({ chat, status, selected, onSelect, onOpen, onMoved }: {
-  chat: Chat; status?: ChatStatus; selected: boolean;
+function ChatNode({ chat, title, status, selected, onSelect, onOpen, onMoved }: {
+  chat: Chat; title?: string; status?: ChatStatus; selected: boolean;
   onSelect(): void; onOpen(): void; onMoved(x: number, y: number): void;
 }){
   const [pos, setPos] = useState({ x: chat.x, y: chat.y });
@@ -199,7 +220,7 @@ function ChatNode({ chat, status, selected, onSelect, onOpen, onMoved }: {
         <span className={"dot " + state} />
         <span className="provider">Claude Code</span>
       </div>
-      <div className="node-title">{chat.title || "Untitled"}</div>
+      <div className="node-title">{title || chat.title || "Untitled"}</div>
       <div className="node-session" title={chat.sessionId}>{chat.sessionId.slice(0, 8)}…</div>
       <button className="node-open" onMouseDown={e => e.stopPropagation()} onClick={onOpen}
               disabled={state === "starting"}>

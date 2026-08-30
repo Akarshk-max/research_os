@@ -155,6 +155,68 @@ header .auth .auth-line { margin: 0; }
 .file { font-size: 12px; padding: 1px 0; }
 .file.bad { color: var(--bad); }
 
+/* --------------------------------------------------- continuous thread
+   One node is one Claude Code session, so the thread — not a tab — is the
+   panel's main body: it takes the remaining height and scrolls on its own,
+   with the composer pinned beneath it. */
+.panel.thread-panel {
+  width: 560px; display: flex; flex-direction: column; padding-bottom: 10px;
+}
+.head-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.head-sub { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+
+.thread-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.thread {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 4px 2px 8px;
+  scroll-behavior: smooth;
+}
+.branch-note { margin: 0 0 6px; }
+
+.turn { margin: 0 0 16px; }
+.turn-role {
+  color: var(--dim); font-size: 11px; margin-bottom: 4px;
+  text-transform: uppercase; letter-spacing: .06em;
+}
+.turn.assistant .turn-role { color: var(--accent); }
+.turn.bad .turn-role { color: var(--bad); }
+.turn-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+
+/* The user's own words sit in a block so the eye can find where each turn
+   begins in a long session. */
+.turn.user .turn-text {
+  background: var(--bg); border-left: 2px solid var(--line);
+  padding: 7px 9px; border-radius: 0 4px 4px 0;
+}
+.turn.summary .turn-text { color: var(--dim); font-style: italic; }
+.turn.notice { text-align: center; margin: 10px 0; font-size: 11px; }
+.turn.working { opacity: .7; }
+/* A continuation of the same speaker: tighten the gap and drop the repeated
+   label so one turn reads as one block. */
+.turn.continued { margin-top: -10px; }
+.turn.continued .turn-role:empty { display: none; }
+
+/* A tool is one line inside the message that called it. Never its output. */
+.tool {
+  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+  margin-top: 5px; padding: 4px 8px; font-size: 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+}
+.tool.bad { border-color: var(--bad); }
+.tool.pending { border-color: var(--warn); }
+.tool-name { color: var(--fg); }
+.tool-status { color: var(--accent); font-size: 11px; text-transform: lowercase; }
+.tool.bad .tool-status { color: var(--bad); }
+.tool.pending .tool-status { color: var(--warn); }
+.tool-arg { color: var(--dim); overflow-wrap: anywhere; }
+
+/* Shown only when the reader has scrolled away from the bottom, so new
+   activity is never yanked under their eyes. */
+.new-below {
+  position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+  font-size: 11px; padding: 4px 10px; border-color: var(--accent);
+  color: var(--accent); background: var(--panel);
+}
+
 .send { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
 .send textarea {
   width: 100%; min-height: 54px; background: var(--bg); color: var(--fg);

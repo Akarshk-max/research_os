@@ -1,52 +1,66 @@
-import { useCallback, useEffect, useState } from "react";
-import type { Chat, ChatStatus, ConversationView, ToolEvent, FileRelations } from "./types";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Chat, ChatStatus, CanonicalSession, CanonicalTool,
+              FileRelations, LogicalMessage } from "./types";
+import { buildThread, toolLabel, toolStatus } from "./thread.mjs";
+import type { ThreadItem } from "./thread.mjs";
 
-/* Proof that the reconstruction works.
+/* One node, one Claude Code session, one continuous thread.
  *
- * Everything shown here is Claude Code's own session data, read back and
- * rebuilt: the title Claude chose, the conversation along the live branch, the
- * branches that were abandoned, the tools it ran and the files it touched.
- * Nothing on this screen is a Research OS approximation.
+ * This panel owns no session state. It holds a snapshot, a draft, a tab and a
+ * scroll position — everything else is read from the canonical session the
+ * backend derives from Claude's JSONL and live stream. It never parses a
+ * stream, never merges two sources, and never keeps its own message history:
+ * an earlier version did, and showed every completed tool twice.
  *
- * Deliberately plain — the canvas visualisation comes later.
+ * Updates arrive as an identity-only notification and are answered by
+ * re-requesting the whole snapshot, so a local turn, live tool activity and an
+ * external Claude Code write all travel one path.
  */
 
-type Tab = "conversation" | "branches" | "activity" | "files";
+type Tab = "thread" | "branches" | "files";
 
 export default function ChatInspector({ chat, status, onClose, onChanged }: {
   chat: Chat; status?: ChatStatus; onClose(): void; onChanged(): void;
 }){
-  const [tab, setTab] = useState<Tab>("conversation");
-  const [view, setView] = useState<ConversationView | null>(null);
-  const [files, setFiles] = useState<FileRelations | null>(null);
-  const [live, setLive] = useState<ToolEvent[]>([]);
+  const [tab, setTab] = useState<Tab>("thread");
+  const [session, setSession] = useState<CanonicalSession | null>(null);
   const [branchLeaf, setBranchLeaf] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
 
+  /* Snapshots can overtake each other: an external change can trigger a second
+     request while the first is in flight. The revision is monotonic per chat,
+     so an older snapshot is dropped rather than overwriting newer state. */
+  const revision = useRef(0);
+
   const load = useCallback(async () => {
     setErr(null);
     try {
-      const [v, f] = await Promise.all([
-        window.ros.chats.conversation({ chatId: chat.id }),
-        window.ros.chats.files({ chatId: chat.id })
-      ]);
-      setView(v); setFiles(f);
+      const s = await window.ros.chats.session({ chatId: chat.id });
+      setSession(prev => {
+        if (prev && s.revision < revision.current) return prev;   // stale
+        revision.current = s.revision;
+        return s;
+      });
     } catch (e: any){ setErr(e?.message || String(e)); }
   }, [chat.id]);
 
-  useEffect(() => { setBranchLeaf(null); setLive([]); load(); }, [load]);
+  /* Switching chats resets everything: no history may leak between nodes. */
+  useEffect(() => {
+    revision.current = 0;
+    setBranchLeaf(null);
+    setSession(null);
+    setTab("thread");
+    load();
+  }, [load]);
 
-  /* Live tool activity while a turn runs; the session log is re-read when the
-     turn finishes, and it is authoritative. */
-  useEffect(() => window.ros.chats.onActivity((ev) => {
-    if (ev.chatId !== chat.id) return;
-    setLive(prev => {
-      const next = prev.filter(e => e.toolCallId !== ev.event.toolCallId);
-      return [...next, ev.event];
-    });
-  }), [chat.id]);
+  /* Exactly one listener, torn down on unmount and on chat change. */
+  useEffect(() => window.ros.chats.onSessionUpdated((u) => {
+    if (u.chatId !== chat.id) return;
+    if (u.revision && u.revision < revision.current) return;
+    load();
+  }), [chat.id, load]);
 
   const send = async () => {
     if (!text.trim()) return;
@@ -54,14 +68,13 @@ export default function ChatInspector({ chat, status, onClose, onChanged }: {
     try {
       await window.ros.chats.send({ chatId: chat.id, text });
       setText("");
-      await load();                       // the session log has grown
+      /* The backend also pushes session:updated; this just avoids waiting on
+         the coalescing window. */
+      await load();
     } catch (e: any){ setErr(e?.message || String(e)); }
     finally { setSending(false); }
   };
 
-  /* The desktop app is the default: it is the nicer interface, and its
-     `claude://resume` handler imports this exact session id. The terminal
-     remains available for anyone who prefers the CLI. */
   const openInClaude = async (target: "desktop" | "terminal") => {
     setErr(null);
     try {
@@ -70,36 +83,40 @@ export default function ChatInspector({ chat, status, onClose, onChanged }: {
     } catch (e: any){ setErr(e?.message || String(e)); }
   };
 
-  const unavailable = view && view.available === false;
+  const meta = session?.metadata;
+  const live = session?.liveState;
+  const unavailable = session && session.identity.available === false;
+
+  /* One derived state name, from liveState — never inferred from whether a
+     message happens to exist. */
+  const state = live?.starting || status?.starting ? "starting"
+              : live?.busy ? "busy"
+              : live?.running ? "running"
+              : live?.lastError || status?.lastError ? "error"
+              : "idle";
+  const stateLabel = { starting: "opening…", busy: "Claude is working…",
+                       running: "session open", error: "error", idle: "not running" }[state];
 
   return (
-    <aside className="panel wide" onMouseDown={e => e.stopPropagation()}>
+    <aside className="panel thread-panel" onMouseDown={e => e.stopPropagation()}>
       <div className="panel-head">
-        <strong>{view?.title || chat.title}</strong>
+        <div className="head-title">
+          <strong>{meta?.title || chat.title}</strong>
+          <span className="dim head-sub">
+            <span className={"dot " + (state === "idle" ? "" : state)} /> {stateLabel}
+            {meta?.titleSource === "research-os" && " · unnamed session"}
+            {session ? " · rev " + session.revision : ""}
+          </span>
+        </div>
         <button className="link" onClick={onClose}>close</button>
       </div>
 
-      <dl className="ident">
-        <dt>Session</dt><dd className="mono">{chat.sessionId}</dd>
-        <dt>Directory</dt><dd className="mono wrap">{chat.cwd}</dd>
-        <dt>Title from</dt>
-        <dd>{view?.titleSource || "—"}{view?.leafSource ? " · leaf from " + view.leafSource : ""}</dd>
-        <dt>State</dt>
-        <dd>{status?.starting ? "opening…"
-           : status?.running ? (status.busy ? "working…" : "session open")
-           : "not running"}</dd>
-      </dl>
-
       <div className="panel-actions">
-        <button className="primary" onClick={() => openInClaude("desktop")}>
-          Open in Claude Code
-        </button>
-        <button onClick={() => openInClaude("terminal")} title="Resume in a terminal instead">
-          in terminal
-        </button>
+        <button onClick={() => openInClaude("desktop")}>Open in Claude Code</button>
+        <button onClick={() => openInClaude("terminal")} title="Resume in a terminal">terminal</button>
         <button onClick={load}>Refresh</button>
         <button onClick={() => window.ros.chats.close({ chatId: chat.id }).catch(() => {})}>
-          Stop session
+          Stop
         </button>
         <button className="danger" onClick={async () => {
           await window.ros.chats.remove({ id: chat.id }); onClose(); onChanged();
@@ -109,27 +126,30 @@ export default function ChatInspector({ chat, status, onClose, onChanged }: {
       {err && <p className="error wrap">{err}</p>}
       {unavailable && (
         <p className="warn wrap">
-          No Claude Code session log for this chat yet. {view?.reason}
+          No Claude Code session log for this chat yet. {session?.identity.reason}
         </p>
       )}
 
       <nav className="tabs">
-        {(["conversation", "branches", "activity", "files"] as Tab[]).map(t => (
+        {(["thread", "branches", "files"] as Tab[]).map(t => (
           <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
             {t}
-            {t === "branches" && view?.branches?.length ? " (" + view.branches.length + ")" : ""}
-            {t === "activity" && view?.toolEvents?.length ? " (" + view.toolEvents.length + ")" : ""}
+            {t === "branches" && session?.branches.abandoned.length
+              ? " (" + session.branches.abandoned.length + ")" : ""}
           </button>
         ))}
       </nav>
 
-      {tab === "conversation" && <Conversation view={view} branchLeaf={branchLeaf} chatId={chat.id} />}
-      {tab === "branches" && <Branches view={view} onPick={(leaf) => { setBranchLeaf(leaf); setTab("conversation"); }} />}
-      {tab === "activity" && <Activity events={view?.toolEvents || []} live={live} />}
-      {tab === "files" && <Files files={files} />}
+      {tab === "thread" &&
+        <Thread session={session} chatId={chat.id} branchLeaf={branchLeaf}
+                onClearBranch={() => setBranchLeaf(null)} busy={state === "busy"} />}
+      {tab === "branches" &&
+        <Branches session={session}
+                  onPick={(leaf) => { setBranchLeaf(leaf); setTab("thread"); }} />}
+      {tab === "files" && <Files files={session?.files || null} />}
 
       <div className="send">
-        <textarea value={text} placeholder="Send a message to this session…"
+        <textarea value={text} placeholder="Message this Claude Code session…  (Ctrl+Enter to send)"
           onChange={e => setText(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); }} />
         <button className="primary" disabled={sending || !text.trim()} onClick={send}>
@@ -140,96 +160,187 @@ export default function ChatInspector({ chat, status, onClose, onChanged }: {
   );
 }
 
-/* ------------------------------------------------------- conversation */
-function Conversation({ view, branchLeaf, chatId }:
-  { view: ConversationView | null; branchLeaf: string | null; chatId: string }){
-  const [messages, setMessages] = useState(view?.messages || []);
-  const [label, setLabel] = useState<string | null>(null);
+/* ---------------------------------------------------------------- thread */
+function Thread({ session, chatId, branchLeaf, onClearBranch, busy }: {
+  session: CanonicalSession | null; chatId: string;
+  branchLeaf: string | null; onClearBranch(): void; busy: boolean;
+}){
+  const box = useRef<HTMLDivElement | null>(null);
+  const atBottom = useRef(true);
+  const [newBelow, setNewBelow] = useState(false);
 
+  /* An abandoned branch is a different question from "what is this session",
+     so it is fetched explicitly and never merged into canonical state. */
+  const [branch, setBranch] = useState<LogicalMessage[] | null>(null);
   useEffect(() => {
-    if (!branchLeaf){ setMessages(view?.messages || []); setLabel(null); return; }
+    if (!branchLeaf){ setBranch(null); return; }
+    let alive = true;
     window.ros.chats.conversation({ chatId, leafUuid: branchLeaf })
-      .then(b => { setMessages(b.messages || []); setLabel(b.active ? "live branch" : "abandoned branch"); })
+      .then(b => { if (alive) setBranch(b.messages || []); })
       .catch(() => {});
-  }, [branchLeaf, view, chatId]);
+    return () => { alive = false; };
+  }, [branchLeaf, chatId]);
 
-  const shown = messages.filter(m => m.kind === "user" || m.kind === "assistant" ||
+  const { items } = buildThread(session);
+  const last = items.length ? items[items.length - 1].key : "";
+
+  const scrollToBottom = () => {
+    const el = box.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    atBottom.current = true;
+    setNewBelow(false);
+  };
+
+  /* Follow new activity only if the reader is already at the bottom. Someone
+     who scrolled up to read history is never yanked back down; they get a
+     marker instead. */
+  useLayoutEffect(() => {
+    if (!box.current) return;
+    if (atBottom.current) scrollToBottom();
+    else if (items.length) setNewBelow(true);
+  }, [last, items.length]);
+
+  const onScroll = () => {
+    const el = box.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    atBottom.current = near;
+    if (near) setNewBelow(false);
+  };
+
+  if (branch){
+    const shown = branch.filter(m => m.kind === "user" || m.kind === "assistant" ||
                                      m.kind === "compact-summary");
-  if (!shown.length) return <p className="dim">No conversation yet.</p>;
+    return (
+      <div className="thread-wrap">
+        <p className="dim branch-note">
+          Showing an abandoned branch. <button className="link" onClick={onClearBranch}>
+            back to the session</button>
+        </p>
+        <div className="thread" ref={box}>
+          {shown.map(m => (
+            <div key={m.uuid} className={"turn " + m.kind}>
+              <div className="turn-role">{m.kind}</div>
+              <div className="turn-text">
+                {(m.blocks || []).filter(b => b.type === "text").map(b => b.text).join("").trim()}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) return <div className="thread-wrap"><p className="dim">Loading…</p></div>;
+  if (!items.length)
+    return (
+      <div className="thread-wrap">
+        <p className="dim">
+          No conversation yet. Send a message to start this Claude Code session.
+        </p>
+      </div>
+    );
 
   return (
-    <div className="section">
-      {label && <p className="dim">Showing the {label}.</p>}
-      {shown.map(m => {
-        const text = (m.blocks || [])
-          .filter(b => b.type === "text").map(b => b.text).join("").trim();
-        const tools = (m.blocks || []).filter(b => b.type === "tool_use");
-        const thinking = (m.blocks || []).some(b => b.type === "thinking");
-        return (
-          <div key={m.uuid} className={"msg " + m.kind}>
-            <div className="msg-role">
-              {m.kind === "user" ? "User" : m.kind === "assistant" ? "Assistant" : m.kind}
-              {m.recordUuids && m.recordUuids.length > 1 &&
-                <span className="dim"> · {m.recordUuids.length} records</span>}
-              {thinking && <span className="dim"> · thought</span>}
-            </div>
-            {text && <div className="msg-text">{text}</div>}
-            {tools.map(t => (
-              <div key={t.id} className="msg-tool">→ {t.name}
-                {t.input?.file_path ? " " + short(t.input.file_path) : ""}
-                {t.input?.command ? " " + String(t.input.command).slice(0, 70) : ""}
-              </div>
-            ))}
-          </div>
-        );
-      })}
+    <div className="thread-wrap">
+      <div className="thread" ref={box} onScroll={onScroll}>
+        {items.map((item, i) => (
+          /* A tool call and the answer that follows it are two API messages,
+             so they stay two events — but repeating the "Claude" header
+             between them makes one turn read as two. The header is shown only
+             when the speaker actually changes. */
+          <Turn key={item.key} item={item}
+                continued={i > 0 && items[i - 1].kind === item.kind
+                           && item.kind === "assistant"} />
+        ))}
+        {busy && <div className="turn assistant working"><span className="dim">Claude is working…</span></div>}
+      </div>
+      {newBelow && (
+        <button className="new-below" onClick={scrollToBottom}>new activity ↓</button>
+      )}
+    </div>
+  );
+}
+
+/* One logical message: its text, then the tools it called, in order. */
+function Turn({ item, continued = false }: { item: ThreadItem; continued?: boolean }){
+  const role = item.kind === "user" ? "You"
+             : item.kind === "assistant" ? "Claude"
+             : item.kind === "summary" ? "Summary of earlier conversation"
+             : item.kind === "notice" ? "" : item.kind;
+
+  if (item.kind === "notice")
+    return <div className="turn notice"><span className="dim">— {item.text || "session resumed"} —</span></div>;
+
+  /* Badges, not prose: they say what kind of turn this is without repeating
+     the speaker on a continuation. */
+  const badges: string[] = [];
+  if (item.thinking) badges.push("thought");
+  if (item.refs.length) badges.push(item.refs.length + " image" + (item.refs.length > 1 ? "s" : ""));
+  if (item.state === "UNRESOLVED") badges.push("live");
+  if (item.state === "OBSERVED-NONCOMMITTED") badges.push("not in history");
+
+  const label = continued ? "" : role;
+  const showRole = !!label || badges.length > 0;
+
+  return (
+    <div className={"turn " + item.kind + (item.isError ? " bad" : "")
+                    + (continued ? " continued" : "")}>
+      {showRole && (
+        <div className="turn-role"
+             title={badges.includes("not in history")
+               ? "Claude did this, but it never reached its session history" : undefined}>
+          {label}
+          {badges.map((b, i) => (
+            <span key={b} className="dim">{(label || i > 0) ? " · " : ""}{b}</span>
+          ))}
+        </div>
+      )}
+      {item.text && <div className="turn-text">{item.text}</div>}
+      {item.tools.map((t: CanonicalTool) => <ToolCard key={t.toolUseId} tool={t} />)}
+    </div>
+  );
+}
+
+/* Deliberately small: name, what it did, and what it touched. No command
+   output, no file contents, no payloads. */
+function ToolCard({ tool }: { tool: CanonicalTool }){
+  const label = toolLabel(tool);
+  const st = toolStatus(tool);
+  const r = tool.resultSummary;
+  return (
+    <div className={"tool" + (tool.isError ? " bad" : "") + (tool.pending ? " pending" : "")}>
+      <span className="tool-name">{tool.name || "tool"}</span>
+      <span className="tool-status">{st}</span>
+      {label && <span className="tool-arg wrap">{short(label)}</span>}
+      {r?.numLines != null && <span className="dim">{r.numLines} lines</span>}
+      {r?.hasStdout && <span className="dim">output</span>}
     </div>
   );
 }
 
 /* ----------------------------------------------------------- branches */
-function Branches({ view, onPick }:
-  { view: ConversationView | null; onPick(leaf: string): void }){
-  const list = view?.branches || [];
-  if (!list.length) return <p className="dim">No branches.</p>;
+function Branches({ session, onPick }:
+  { session: CanonicalSession | null; onPick(leaf: string): void }){
+  if (!session) return <p className="dim">Loading…</p>;
+  const { active, abandoned, forkPoints } = session.branches;
+  if (!active && !abandoned.length) return <p className="dim">No branches.</p>;
   return (
     <div className="section">
       <p className="dim">
-        Claude's session log is a tree. {list.length} branch{list.length === 1 ? "" : "es"},
-        {" "}{view?.branchPoints?.length || 0} fork point{view?.branchPoints?.length === 1 ? "" : "s"}.
+        Claude's session log is a tree. {abandoned.length + (active ? 1 : 0)} branch
+        {abandoned.length === 0 ? "" : "es"}, {forkPoints.length} fork
+        point{forkPoints.length === 1 ? "" : "s"}.
       </p>
-      {list.map(b => (
-        <div key={b.leafUuid} className={"branch" + (b.active ? " active" : "")}>
-          <button className="link" onClick={() => onPick(b.leafUuid)}>
-            {b.active ? "● live branch" : "○ abandoned branch"}
-          </button>
+      {abandoned.map(b => (
+        <div key={b.leafUuid} className="branch">
+          <button className="link" onClick={() => onPick(b.leafUuid)}>○ abandoned branch</button>
           <span className="dim"> · {b.length} records
             {b.divergesAt ? " · forked at " + b.divergesAt.slice(0, 8) + "…" : ""}</span>
         </div>
       ))}
-    </div>
-  );
-}
-
-/* ----------------------------------------------------------- activity */
-function Activity({ events, live }: { events: ToolEvent[]; live: ToolEvent[] }){
-  const all = [...events, ...live];
-  if (!all.length) return <p className="dim">No tool activity recorded.</p>;
-  return (
-    <div className="section">
-      {all.map((e, i) => (
-        <div key={e.toolCallId + ":" + i} className={"act" + (e.isError ? " bad" : "")}>
-          <span className="act-op">{e.file?.operation || (e.pending ? "…" : "")}</span>
-          <span className="act-tool">{e.toolName}</span>
-          <span className="act-arg wrap">
-            {e.file?.command ? e.file.command.slice(0, 90)
-              : e.file?.path ? short(e.file.path)
-              : ""}
-          </span>
-          {e.isError && <span className="error"> failed</span>}
-          {e.pending && <span className="dim"> running…</span>}
-        </div>
-      ))}
+      {!abandoned.length && <p className="dim">Only the live branch.</p>}
     </div>
   );
 }
@@ -267,10 +378,11 @@ function Files({ files }: { files: FileRelations | null }){
   );
 }
 
-/* Long absolute paths are unreadable in a narrow panel; the tail is the part
-   that identifies the file. */
+/* Long absolute paths are unreadable in a narrow panel; the tail identifies
+   the file. */
 function short(p: string){
   if (!p) return "";
+  if (p.length < 60) return p;
   const parts = p.split(/[\\/]/);
   return parts.length <= 3 ? p : "…" + parts.slice(-3).join("/");
 }

@@ -235,9 +235,115 @@ declare global {
         files(a: { chatId: string }): Promise<FileRelations>;
         openInClaudeCode(a: { chatId: string; target?: "desktop" | "terminal" }):
           Promise<{ opened: boolean; how?: string; command: string; uri?: string; reason?: string }>;
+        /* The canonical session — the renderer's only session model. */
+        session(a: { chatId: string }): Promise<CanonicalSession>;
+        onSessionUpdated(cb: (u: SessionUpdate) => void): () => void;
+        onExternalSession(cb: (e: { sessionId: string; kind: string }) => void): () => void;
         onActivity(cb: (ev: { chatId: string; event: ToolEvent }) => void): () => void;
         onStatus(cb: (s: ChatStatus) => void): () => void;
       };
     };
   }
+}
+
+/* ------------------------------------------------------- canonical session
+   The renderer's ONLY session model. The backend derives it from Claude's
+   JSONL (structure) plus the live stream (identity), already reconciled, so
+   nothing here is reconstructed a second time on this side of the bridge. */
+
+export type EventState =
+  | "CONFIRMED"              // observed live AND present in Claude's log
+  | "COMMITTED-ONLY"         // in the log; not seen live by this process
+  | "OBSERVED-NONCOMMITTED"  // really happened; the turn ended without it committing
+  | "TRANSIENT"              // telemetry with no durable counterpart by design
+  | "UNRESOLVED";            // observed live, turn still open — not yet decided
+
+/* Blocks are described, never shipped: base64 images and raw reasoning stay
+   in the main process. */
+export interface BlockRef {
+  type: string;
+  present?: boolean;
+  chars?: number | null;
+  mediaType?: string | null;
+  id?: string | null;
+  name?: string | null;
+  toolUseId?: string | null;
+  isError?: boolean;
+}
+
+export interface CanonicalEvent {
+  uuid: string;
+  kind: string;
+  role: string;
+  messageId: string | null;
+  text: string;
+  refs: BlockRef[];
+  toolUseIds: string[];
+  state: EventState;
+  at: string | null;
+  endedAt: string | null;
+  recordUuids: string[];
+  isError: boolean;
+  attachmentType: string | null;
+  subtype: string | null;
+  live?: boolean;
+}
+
+export interface CanonicalTool {
+  toolUseId: string;
+  callUuid: string | null;
+  resultUuid: string | null;
+  name: string | null;
+  inputSummary: Record<string, string> | null;
+  resultSummary: {
+    kind: string; isError: boolean; filePath: string | null;
+    numLines: number | null; numFiles: number | null;
+    hasStdout: boolean; hasStderr: boolean;
+  } | null;
+  state: EventState;
+  pending: boolean;
+  isError: boolean;
+  at: string | null;
+  completedAt: string | null;
+  file: ToolEvent["file"];
+  source: "live" | "committed";
+}
+
+export interface CanonicalSession {
+  identity: {
+    chatId: string; sessionId: string; cwd: string | null;
+    available: boolean; reason: string | null;
+  };
+  metadata: {
+    title: string; titleSource: string;
+    model: string[]; version: string[]; gitBranch: string[];
+    startedAt: string | null; updatedAt: string | null;
+    counts: Record<string, number>;
+  };
+  timeline: CanonicalEvent[];
+  tools: CanonicalTool[];
+  telemetry: { uuid: string; type: string; subtype: string | null;
+               state: EventState; at: string | null; turnId: string | null }[];
+  branches: {
+    active: string | null;
+    abandoned: { leafUuid: string; length: number; divergesAt: string | null }[];
+    forkPoints: string[];
+  };
+  files: FileRelations;
+  liveState: {
+    running: boolean; starting: boolean; busy: boolean;
+    openTurnId: string | null; lastError: string | null;
+  };
+  reconciliation: Record<string, number>;
+  contentHash: string;
+  revision: number;
+}
+
+/* Identity only — no content, no filesystem path. The renderer answers by
+   requesting a fresh snapshot. */
+export interface SessionUpdate {
+  chatId: string;
+  sessionId: string;
+  revision: number;
+  cause: "turn" | "external" | "local-send" | "scan" | "activity";
 }
