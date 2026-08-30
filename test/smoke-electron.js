@@ -232,6 +232,51 @@ async function main(){
     const titleOnly = await cdp.eval("window.ros.chats.titleOf({ chatId: 'ch_seed' })");
     check("the title endpoint agrees", titleOnly?.title === "Create made.txt");
 
+    /* ---- the canonical session: the renderer's only session model ---- */
+    const canon = await cdp.eval("window.ros.chats.session({ chatId: 'ch_seed' })");
+    check("chats:session returns a canonical session",
+          !!canon && !!canon.identity && !!canon.metadata && Array.isArray(canon.timeline),
+          JSON.stringify(Object.keys(canon || {})));
+    check("canonical identity names the chat and session",
+          canon?.identity?.chatId === "ch_seed" && typeof canon?.identity?.sessionId === "string");
+    check("canonical title comes from Claude's own session",
+          canon?.metadata?.title === "Create made.txt", canon?.metadata?.title);
+    check("every timeline event carries a uuid and a state",
+          canon.timeline.length > 0 &&
+          canon.timeline.every(e => typeof e.uuid === "string" && typeof e.state === "string"));
+    check("timeline uuids are unique — no duplicated events",
+          new Set(canon.timeline.map(e => e.uuid)).size === canon.timeline.length);
+    check("tools are keyed once per tool_use id",
+          new Set(canon.tools.map(t => t.toolUseId)).size === canon.tools.length,
+          JSON.stringify(canon.tools.map(t => t.toolUseId)));
+    check("file provenance survives into the canonical session",
+          (canon.files?.created || []).length === 1);
+    check("a revision is present and positive", canon.revision >= 1, String(canon.revision));
+
+    /* Rebuilding unchanged state must not move the revision. */
+    const again = await cdp.eval("window.ros.chats.session({ chatId: 'ch_seed' })");
+    check("an unchanged session keeps its revision", again.revision === canon.revision,
+          canon.revision + " -> " + again.revision);
+    check("an unchanged session keeps its content hash", again.contentHash === canon.contentHash);
+
+    /* The bridge must expose the subscription and it must be a function. */
+    const subOk = await cdp.eval(
+      "(() => { const off = window.ros.chats.onSessionUpdated(() => {}); " +
+      "const ok = typeof off === 'function'; off(); return ok; })()");
+    check("session:updated is subscribable and returns an unsubscribe", subOk === true);
+
+    /* Context isolation must still hold. */
+    const isolated = await cdp.eval(
+      "({ node: typeof require, proc: typeof process, fs: !!(window.ros && window.ros.fs) })");
+    check("the renderer still has no Node, process or filesystem access",
+          isolated?.node === "undefined" && isolated?.proc === "undefined" && isolated?.fs === false,
+          JSON.stringify(isolated));
+
+    /* No absolute Claude config path may ride along in the payload. */
+    const leak = await cdp.eval(
+      "window.ros.chats.session({ chatId: 'ch_seed' }).then(s => JSON.stringify(s).includes('.claude'))");
+    check("the canonical session leaks no Claude config path", leak === false);
+
     /* Errors must arrive as rejections carrying their classification, not as
        silently swallowed values. */
     const raised = await cdp.eval(

@@ -24,6 +24,9 @@ const { buildTree, activeBranch, branches, branchPoints, pathToRoot,
 const { toMessages, dialogueOnly, messageText } = require("./conversation");
 const { toolEventsFrom, fileRelations } = require("./tools");
 
+const blocksOfRecord = (record) =>
+  Array.isArray(record?.message?.content) ? record.message.content : [];
+
 /* Never hard-code a home directory: CLAUDE_CONFIG_DIR relocates the whole
    store, and the tests rely on that to stay away from real data. */
 function configDir(env = process.env){
@@ -152,6 +155,19 @@ function makeReader({ env = process.env } = {}){
       },
       messages,
       toolEvents: events,
+      /* The committed side of reconciliation: every retained record reduced to
+         its identity. Small on purpose — no content, no tool payloads — so the
+         reconciler can join on uuid without a second parse of the file and
+         without shipping the conversation twice. */
+      committedIndex: branchNodes.map(n => ({
+        uuid: n.uuid,
+        type: n.record.type ?? null,
+        messageId: n.record.message?.id ?? null,
+        toolUseIds: blocksOfRecord(n.record)
+          .filter(b => b?.type === "tool_use").map(b => b.id).filter(Boolean),
+        toolResultIds: blocksOfRecord(n.record)
+          .filter(b => b?.type === "tool_result").map(b => b.tool_use_id).filter(Boolean)
+      })),
       files: fileRelations(events),
       startedAt: first?.timestamp ?? null,
       updatedAt: last?.timestamp ?? null,

@@ -9,7 +9,7 @@
     "build": "vite build",
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/phase1.test.js test/auth.test.js test/connection.test.js test/tree.test.js test/reader.test.js test/tools.test.js test/stream.test.js test/session-integration.test.js",
+    "test": "node --test test/phase1.test.js test/auth.test.js test/connection.test.js test/tree.test.js test/reader.test.js test/tools.test.js test/reconcile.test.js test/sessionwatch.test.js test/canonical.test.js test/stream.test.js test/session-integration.test.js",
     "test:e2e": "node test/e2e-phase1.js",
     "test:electron": "node test/smoke-electron.js",
     "test:connect": "node test/smoke-auth-flow.js"

@@ -90,6 +90,25 @@ contextBridge.exposeInMainWorld("ros", {
       ipcRenderer.on("chat:activity", h);
       return () => ipcRenderer.removeListener("chat:activity", h);
     },
+    /* The complete canonical session: identity, metadata, ordered timeline,
+       tools, branches, files and live state, already reconciled. This is the
+       renderer's only session model — it never reconstructs one itself. */
+    session: call("chats:session"),
+    /* "This session may have changed", with a revision and a cause and no
+       content. The receiver answers by requesting a fresh snapshot, so every
+       update path goes through one construction. */
+    onSessionUpdated(cb){
+      const h = (_e, payload) => cb(payload);
+      ipcRenderer.on("session:updated", h);
+      return () => ipcRenderer.removeListener("session:updated", h);
+    },
+    /* A session created outside Research OS that no chat node owns yet.
+       Identity only; adoption is a separate feature. */
+    onExternalSession(cb){
+      const h = (_e, payload) => cb(payload);
+      ipcRenderer.on("session:external", h);
+      return () => ipcRenderer.removeListener("session:external", h);
+    },
     /* Session state changes in the main process (a session exits, a turn
        starts) are pushed rather than polled. Returns an unsubscribe. */
     onStatus(cb){

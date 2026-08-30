@@ -13,6 +13,7 @@
 
 const { spawn } = require("node:child_process");
 const { EventEmitter } = require("node:events");
+const { observationFrom } = require("./observation");
 
 /* If Research OS is itself launched from a Claude Code session, the parent
    injects CLAUDE_CODE_* and ANTHROPIC_BASE_URL into the environment. A child
@@ -37,8 +38,11 @@ function cleanEnv(extra = {}){
 const MISSING_CONVERSATION = /No conversation found with session ID/i;
 const isMissingConversation = (stderr) => MISSING_CONVERSATION.test(String(stderr || ""));
 
-/* Emits: 'init' {sessionId} | 'assistant' {text} | 'result' {...} |
-          'exit' {code, stderr} | 'error' {message}                      */
+/* Emits: 'observation' {uuid,...}      — EVERY frame, before the switch
+          'turn-start' {turnId} | 'turn-end' {turnId, reason}
+          'init' {sessionId} | 'assistant' {text} | 'message' {...}
+          'system' {...} | 'tool-use' {...} | 'tool-result' {...}
+          'result' {...} | 'exit' {code, stderr} | 'error' {message}     */
 class ClaudeProcess extends EventEmitter {
   /* mode: "new"    -> --session-id <id>  (a session Research OS names)
            "resume" -> --resume <id>      (that same session, later)
@@ -61,6 +65,27 @@ class ClaudeProcess extends EventEmitter {
        stream-json input mode this arrives only AFTER the first user message,
        not at startup — so nothing may wait for it before sending. */
     this.initInfo = null;
+    /* Turn boundaries, tracked from real events rather than timers.
+     *
+     * Whether a stream event ever reached the session log can only be decided
+     * once its turn is over: the log lags by up to 3.5s and commits in
+     * batches. A turn opens when a message is sent and closes on `result` or
+     * on the process exiting — never on a timeout. */
+    this.turnSeq = 0;
+    this.currentTurnId = null;
+  }
+
+  _startTurn(){
+    this.currentTurnId = "turn-" + (++this.turnSeq);
+    this.emit("turn-start", { turnId: this.currentTurnId });
+    return this.currentTurnId;
+  }
+
+  _endTurn(reason){
+    if (!this.currentTurnId) return;
+    const turnId = this.currentTurnId;
+    this.currentTurnId = null;
+    this.emit("turn-end", { turnId, reason });
   }
 
   args(){
@@ -105,6 +130,9 @@ class ClaudeProcess extends EventEmitter {
     this.child.on("exit", (code) => {
       this.exited = true;
       this.busy = false;
+      /* A turn still open when the process dies was interrupted. Anything it
+         streamed but never committed is settled by this, not by a timer. */
+      this._endTurn(code === 0 ? "process-exit" : "interrupted");
       this.emit("exit", { code, stderr: this.stderr.slice(-4000) });
     });
     return this;
@@ -120,6 +148,13 @@ class ClaudeProcess extends EventEmitter {
    * field for field, so provenance can be built live without ever reading
    * Claude's private store. */
   _dispatch(ev){
+    /* Identity first, before any type-specific handling, so nothing can be
+       dropped by the switch below without having been observed.
+       `rate_limit_event` has no case here and used to vanish silently.
+       Measured: EVERY stream event carries `uuid`, and none carries
+       `parentUuid` — so this is identity evidence, never structure. */
+    this.emit("observation", observationFrom(ev, { turnId: this.currentTurnId }));
+
     switch (ev.type){
       case "system":
         if (ev.subtype === "init"){
@@ -147,6 +182,10 @@ class ClaudeProcess extends EventEmitter {
           if (b.type === "tool_use")
             this.emit("tool-use", { toolCallId: b.id, toolName: b.name,
                                     input: b.input ?? {},
+                                    /* the record's own identity, so a live tool
+                                       event can be joined to the session log */
+                                    uuid: ev.uuid ?? null,
+                                    turnId: this.currentTurnId,
                                     messageId: ev.message?.id ?? null,
                                     parentToolUseId: ev.parent_tool_use_id ?? null });
 
@@ -169,6 +208,10 @@ class ClaudeProcess extends EventEmitter {
           if (b.type !== "tool_result") continue;
           this.emit("tool-result", {
             toolCallId: b.tool_use_id,
+            /* the RESULT record's own uuid — a different event from the call,
+               sharing only the tool_use id */
+            uuid: ev.uuid ?? null,
+            turnId: this.currentTurnId,
             isError: b.is_error === true,
             /* Left raw on purpose: on failure this is a STRING, not an object.
                Consumers must check isError before reading fields. */
@@ -181,6 +224,9 @@ class ClaudeProcess extends EventEmitter {
 
       case "result":
         this.busy = false;
+        /* The turn is conclusively over. Only now can a stream event that
+           never reached the log be called uncommitted rather than pending. */
+        this._endTurn("completed");
         this.emit("result", {
           text: typeof ev.result === "string" ? ev.result : "",
           isError: !!ev.is_error,
@@ -201,6 +247,7 @@ class ClaudeProcess extends EventEmitter {
   send(text){
     if (this.exited) throw new Error("This Claude Code process has exited.");
     this.busy = true;
+    this._startTurn();
     this.child.stdin.write(JSON.stringify({
       type: "user", message: { role: "user", content: [{ type: "text", text }] }
     }) + "\n");

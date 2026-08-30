@@ -29,6 +29,7 @@ const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { ClaudeProcess, waitForResumeReady, waitForResult } = require("./session");
 const { fileInfoFor } = require("./tools");
+const { ObservationLog } = require("./observation");
 const { conversationOnDisk } = require("./locate");
 const { classifyError } = require("./auth");
 
@@ -81,6 +82,11 @@ class ClaudeCodeManager {
        what is happening before the turn finishes. Bounded so a long session
        cannot grow without limit. */
     this.liveEvents = new Map(); // chatId -> [{toolCallId, toolName, input, ...}]
+    /* The LIVE side of reconciliation: every stream frame reduced to its
+       identity, keyed by uuid, plus the turn it belonged to. Separate from
+       liveEvents, which is the tool tail the UI renders and covers only tool
+       activity. In memory only, bounded, never written to the database. */
+    this.observations = new Map(); // chatId -> ObservationLog
     this.starting = new Set();  // chatIds whose resume is being confirmed
     this.errors = new Map();    // chatId -> last error message
     this.queues = new Map();    // chatId -> promise chain
@@ -313,9 +319,21 @@ class ClaudeCodeManager {
       return this.liveEvents.get(chatId);
     };
 
+    /* Identity evidence for the whole stream, not just tools. This is what
+       lifts the old limitation that only tool calls could ever be related to
+       committed history. */
+    const log = this.observationLog(chatId);
+    proc.on("observation", (obs) => log.record(obs));
+    proc.on("turn-start", ({ turnId }) => log.openTurn(turnId));
+    proc.on("turn-end", ({ turnId, reason }) => log.closeTurn(turnId, { reason }));
+
     proc.on("tool-use", (d) => {
       const events = list();
       events.push({ toolCallId: d.toolCallId, toolName: d.toolName, input: d.input,
+                    /* the call record's identity — carried so the live tail can
+                       be joined to the session log by uuid, not by tool id */
+                    uuid: d.uuid ?? null, turnId: d.turnId ?? null,
+                    messageId: d.messageId ?? null,
                     calledAt: new Date().toISOString(), isError: false, pending: true,
                     result: undefined, structured: null });
       if (events.length > LIVE_EVENT_LIMIT) events.splice(0, events.length - LIVE_EVENT_LIMIT);
@@ -329,6 +347,10 @@ class ClaudeCodeManager {
       call.pending = false;
       call.isError = d.isError;
       call.result = d.result;
+      /* The result is a SEPARATE event with its own uuid; it shares only the
+         tool_use id with the call. Both are kept, because either can commit
+         without the other. */
+      call.resultUuid = d.uuid ?? null;
       /* A failed tool returns a STRING here, so the shape is checked before it
          is treated as structured data. */
       call.structured = !d.isError && d.result && typeof d.result === "object" &&
@@ -342,6 +364,34 @@ class ClaudeCodeManager {
   /* What the running session has done so far, for the live tail in the UI. */
   activity(chatId){
     return (this.liveEvents.get(chatId) || []).slice();
+  }
+
+  /* The live observation log for a chat, created on first use. Survives a
+     process being replaced by a resume, because observations belong to the
+     chat's session, not to one child process. */
+  observationLog(chatId){
+    if (!this.observations.has(chatId))
+      this.observations.set(chatId, new ObservationLog());
+    return this.observations.get(chatId);
+  }
+
+  /* The inputs the reconciler needs from the live side. Deliberately returns
+     data, not a reconciled result: reconcile() is pure and the committed side
+     comes from the reader, which the manager does not own. */
+  observed(chatId){
+    const log = this.observations.get(chatId);
+    const liveEvents = this.activity(chatId);
+    if (!log) return { observations: [], turns: {}, liveEvents };
+    return { observations: log.observations(), turns: log.turns(), liveEvents };
+  }
+
+  /* Drop the in-memory live state for a chat that no longer exists. The
+     session log is Claude's and is left untouched. */
+  forget(chatId){
+    this.observations.delete(chatId);
+    this.liveEvents.delete(chatId);
+    this.errors.delete(chatId);
+    this.queues.delete(chatId);
   }
 
   /* -------------------------------------------------------------- close */

@@ -15,6 +15,7 @@ const { register } = require("./ipc");
 const isDev = process.argv.includes("--dev");
 let db = null;
 let manager = null;
+let sessionWatch = null;
 let win = null;
 
 /* userData, not the install directory: it survives updates and works
@@ -49,7 +50,7 @@ function createWindow(){
 app.whenReady().then(() => {
   db = open(dbPath());
   createWindow();
-  ({ manager } = register({ db, window: win }));
+  ({ manager, sessionWatch } = register({ db, window: win }));
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -68,6 +69,7 @@ app.on("before-quit", (e) => {
   if (quitting || !manager) return;
   e.preventDefault();
   quitting = true;
+  try { sessionWatch?.stop(); } catch {}
   manager.shutdown()
     .catch((err) => console.error("[shutdown]", err))
     .finally(() => { try { db?.close(); } catch {} app.quit(); });

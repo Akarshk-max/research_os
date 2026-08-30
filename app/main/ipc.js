@@ -19,6 +19,9 @@ const { makeAuth } = require("./claude/auth");
 const { makeConnection } = require("./claude/connection");
 const { makeReader } = require("./claude/reader");
 const { openInTerminal, desktopResumeUri } = require("./claude/openin");
+const { reconcile, confirmedUuids } = require("./claude/reconcile");
+const { makeSessionWatch } = require("./claude/sessionwatch");
+const { buildCanonicalSession, RevisionCounter } = require("./claude/canonical");
 
 function register({ db, window, launcher }){
   const found = launcher || locateClaude();
@@ -47,13 +50,127 @@ function register({ db, window, launcher }){
      app is installed, and is only restored for a user who connected before. */
   connection = found ? makeConnection({ db, auth, emit: send }) : null;
 
+  /* The manager's own events still go through untouched; they additionally
+     raise a semantic session notice, so live activity and turn transitions
+     reach the renderer as "the session changed" rather than as a stream of
+     low-level frames it would have to interpret itself. */
+  const managerEmit = (channel, payload) => {
+    send(channel, payload);
+    if (channel === "chat:activity") notifySessionChanged(payload?.chatId, "activity");
+    else if (channel === "chat:status") notifySessionChanged(payload?.chatId, "turn");
+  };
+
   const manager = found
-    ? new ClaudeCodeManager({ db, launcher: found, emit: send, auth })
+    ? new ClaudeCodeManager({ db, launcher: found, emit: managerEmit, auth })
     : null;
 
   /* Claude's session log, read on demand. Research OS keeps no second copy of
      the conversation: the chat row holds only a session id and a cwd. */
   const reader = makeReader({});
+
+  /* ----------------------------------------------------- canonical session
+     The ONE place a complete session is assembled, and the only shape the
+     renderer consumes. Every update path — a local turn, live tool activity,
+     an external Claude Code write — ends in the same construction, so there
+     is exactly one interpretation of a session in the app. */
+
+  const revisions = new RevisionCounter();
+
+  function canonicalSession(chatId){
+    const chat = db.getChat(chatId);
+    if (!chat) throw new Error("No such chat: " + chatId);
+    const view = reader.readSession({
+      sessionId: chat.sessionId, cwd: chat.cwd, fallbackTitle: chat.title });
+    const observed = manager ? manager.observed(chatId)
+                             : { observations: [], turns: {}, liveEvents: [] };
+    const status = manager ? manager.status(chatId) : { running: false };
+    const session = buildCanonicalSession({ chat, view, observed, status });
+    /* The counter advances only when the content hash moves, so a rebuild
+       from unchanged state keeps its revision and the renderer can discard a
+       snapshot that arrives out of order. */
+    session.revision = revisions.next(chatId, session.contentHash);
+    return session;
+  }
+
+  /* An identity-only notification: "this session may have changed". The
+     renderer answers by requesting a snapshot, which keeps one construction
+     path for every cause.
+
+     Coalesced because live tool activity is high-frequency — a turn emits
+     many frames — and each notification would otherwise cost a full snapshot.
+     The window is short: it exists to merge a burst, never to wait for a turn
+     to finish. Turn completion is a separate, explicit cause. */
+  const pendingNotice = new Map();     // chatId -> { timer, cause }
+  const NOTICE_COALESCE_MS = 120;
+
+  function notifySessionChanged(chatId, cause){
+    if (!chatId) return;
+    const existing = pendingNotice.get(chatId);
+    if (existing){
+      clearTimeout(existing.timer);
+      /* A definite cause outranks a speculative one in the merged notice. */
+      if (existing.cause !== cause && cause !== "activity") existing.cause = cause;
+      cause = existing.cause;
+    }
+    const timer = setTimeout(() => {
+      pendingNotice.delete(chatId);
+      let chat;
+      try { chat = db.getChat(chatId); } catch { return; }
+      if (!chat) return;
+      /* The revision travels so the renderer can order snapshots; the payload
+         carries no content and no filesystem path. */
+      let revision = revisions.current(chatId);
+      try { revision = canonicalSession(chatId).revision; } catch { /* keep the last */ }
+      send("session:updated", { chatId, sessionId: chat.sessionId, revision, cause });
+    }, NOTICE_COALESCE_MS);
+    if (timer.unref) timer.unref();
+    pendingNotice.set(chatId, { timer, cause });
+  }
+
+  /* ------------------------------------------------- external session sync
+     Claude Code also runs outside Research OS — a terminal, the desktop app,
+     another window. Those writes land in the same session logs, so the store
+     is watched for changes rather than assumed to only change through us.
+     The watcher DETECTS; the reader and reconciler interpret. */
+
+  /* The only way a path enters the watcher, and it is derived entirely from
+     backend state: every chat's own session file, resolved by the reader
+     (which handles the cases where encodeCwd(cwd) does not name the real
+     directory — 8.3 short names, case drift, relocated worktrees). The
+     renderer can never influence this. */
+  const watchedDirectories = () => {
+    const dirs = new Set();
+    for (const project of db.listProjects()){
+      for (const chat of db.listChats(project.id)){
+        const loc = reader.sessionFile(chat.sessionId, chat.cwd);
+        const dir = loc.found ? path.dirname(loc.file) : loc.dir;
+        if (dir) dirs.add(dir);
+      }
+    }
+    return [...dirs];
+  };
+
+  const sessionWatch = makeSessionWatch({
+    directories: watchedDirectories,
+    emit: (change) => {
+      /* The reader's cache is keyed on (mtime, size); dropping the entry is
+         the entire integration. Reconstruction happens on the next read, so a
+         change nobody is looking at costs nothing. */
+      reader.invalidate(change.file);
+
+      /* Trusted mapping, never renderer-supplied. */
+      const chat = db.getChatBySession(change.sessionId);
+      if (!chat){
+        /* A session created outside Research OS. Reported only — creating a
+           chat node for it is a separate, deliberate feature. */
+        send("session:external", { sessionId: change.sessionId, kind: change.kind });
+        return;
+      }
+      /* Semantic, not "a file changed": the renderer never learns a path. */
+      notifySessionChanged(chat.id, "external");
+    }
+  });
+  sessionWatch.start();
 
   const needManager = () => {
     if (!manager) throw new Error(
@@ -176,7 +293,16 @@ function register({ db, window, launcher }){
 
   handle("chats:open",  ({ chatId }) => needManager().open(chatId));
   handle("chats:close", ({ chatId }) => needManager().close(chatId));
-  handle("chats:send",  ({ chatId, text }) => needManager().send(chatId, text));
+  handle("chats:send",  async ({ chatId, text }) => {
+    const result = await needManager().send(chatId, text);
+    notifySessionChanged(chatId, "local-send");
+    return result;
+  });
+
+  /* The renderer's single source of session truth. Every update path — a
+     local turn, live activity, an external Claude Code write, a restart —
+     ends here, so there is one construction and one interpretation. */
+  handle("chats:session", ({ chatId }) => canonicalSession(chatId));
   handle("chats:move",  ({ id, x, y }) => db.moveChat({ id, x, y }));
   handle("chats:rename",({ id, title }) => db.renameChat({ id, title }));
 
@@ -199,8 +325,10 @@ function register({ db, window, launcher }){
     const view = reader.readSession({
       sessionId: chat.sessionId, cwd: chat.cwd, fallbackTitle: chat.title });
     /* Tool results can be megabytes of file content. The conversation view
-       ships structure and text, never the payloads. */
-    return { ...view, toolEvents: view.toolEvents.map(stripResult) };
+       ships structure and text, never the payloads. `committedIndex` is an
+       internal reconciliation input and is not part of the renderer's model. */
+    const { committedIndex, ...rest } = view;
+    return { ...rest, toolEvents: view.toolEvents.map(stripResult) };
   });
 
   handle("chats:title", ({ chatId }) => {
@@ -215,11 +343,32 @@ function register({ db, window, launcher }){
     const chat = chatOr404(chatId);
     const view = reader.readSession({ sessionId: chat.sessionId, cwd: chat.cwd });
     const live = manager ? manager.activity(chatId) : [];
-    const known = new Set(view.toolEvents.map(e => e.toolCallId));
+
+    /* The two sources, joined on uuid. The committed side is the tree from the
+       previous milestone (retainedNodes, via the reader); the live side is the
+       observation log. reconcile() is pure — this is the only place the two
+       are brought together. */
+    const { observations, turns } = manager ? manager.observed(chatId)
+                                            : { observations: [], turns: {} };
+    const reconciled = reconcile({
+      observations, turns, committedRecords: view.committedIndex || [] });
+
+    /* A live tool event whose record is now in the session log is the SAME
+       event, not a second one. Filtering on uuid is what stops a completed
+       tool being rendered twice; the tool_use id filter stays as a fallback
+       for events observed before uuids were carried through. */
+    const confirmed = confirmedUuids(reconciled);
+    const knownCallIds = new Set(view.toolEvents.map(e => e.toolCallId));
     return {
       available: view.available !== false,
       events: view.toolEvents.map(stripResult),
-      live: live.filter(e => !known.has(e.toolCallId)).map(stripResult)
+      live: live
+        .filter(e => !(e.uuid && confirmed.has(e.uuid)))
+        .filter(e => !knownCallIds.has(e.toolCallId))
+        .map(stripResult),
+      /* Counts and per-event states, so a caller can tell "Claude did this"
+         from "Claude recorded doing this". */
+      reconciliation: { counts: reconciled.counts, events: reconciled.events }
     };
   });
 
@@ -253,11 +402,19 @@ function register({ db, window, launcher }){
   });
 
   handle("chats:delete", async ({ id }) => {
-    if (manager) await manager.close(id).catch(() => {});
+    if (manager){ await manager.close(id).catch(() => {}); manager.forget(id); }
+    const chat = db.getChat(id);
+    if (chat){
+      const loc = reader.sessionFile(chat.sessionId, chat.cwd);
+      if (loc.file) sessionWatch.forget(loc.file);
+    }
+    revisions.forget(id);
+    const notice = pendingNotice.get(id);
+    if (notice){ clearTimeout(notice.timer); pendingNotice.delete(id); }
     return db.deleteChat(id);
   });
 
-  return { manager, connection, reader };
+  return { manager, connection, reader, sessionWatch, canonicalSession };
 }
 
 /* Structure and status without the payload: a Read result carries the whole
