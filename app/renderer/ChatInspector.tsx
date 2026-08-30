@@ -7,6 +7,7 @@ import type { Chat, ChatStatus, CanonicalSession, CanonicalTool,
 type SessionFiles = CanonicalSession["files"];
 import { buildThread, toolLabel, toolStatus } from "./thread.mjs";
 import type { ThreadItem } from "./thread.mjs";
+import { buildFileRows } from "./files.mjs";
 
 /* One node, one Claude Code session, one continuous thread.
  *
@@ -349,37 +350,68 @@ function Branches({ session, onPick }:
   );
 }
 
-/* -------------------------------------------------------------- files */
+/* -------------------------------------------------------------- files
+   File-centric, because that is how the canonical model is shaped: one entry
+   per file, carrying every operation on it in the order they happened.
+
+   The status beside each operation is the point of this view. "Claude edited
+   auth.js" and "Claude tried to edit auth.js" and "Claude edited auth.js but
+   its history has no record" are three different facts, and the backend
+   already tells them apart — this just refuses to flatten them. */
 function Files({ files }: { files: SessionFiles | null }){
   if (!files) return <p className="dim">Loading…</p>;
-  const group = (label: string, list: { path: string }[]) =>
-    list.length ? (
-      <div key={label}>
-        <div className="files-head">{label}</div>
-        {list.map(f => <div key={f.path} className="mono wrap file">{short(f.path)}</div>)}
-      </div>
-    ) : null;
+  const { rows, counts } = buildFileRows(files);
+  const commands = files.executed || [];
 
-  const any = files.read?.length || files.modified?.length ||
-              files.created?.length || files.executed?.length;
-  if (!any) return <p className="dim">No files or commands recorded.</p>;
+  if (!rows.length && !commands.length)
+    return (
+      <p className="dim">
+        No file operations recorded for this session.
+        {" "}Searches and commands, if any, are not shown here.
+      </p>
+    );
 
   return (
     <div className="section">
-      {group("READ", files.read || [])}
-      {group("MODIFIED", files.modified || [])}
-      {group("CREATED", files.created || [])}
-      {files.executed?.length ? (
+      {rows.length > 0 && (
+        <>
+          <div className="files-head">
+            FILES ({rows.length})
+            {counts.failed ? <span className="dim"> · {counts.failed} failed</span> : null}
+            {counts.inFlight ? <span className="dim"> · {counts.inFlight} in progress</span> : null}
+            {counts.notRecorded
+              ? <span className="dim"> · {counts.notRecorded} not in history</span> : null}
+          </div>
+          {rows.map(row => (
+            <div key={row.key} className={"prov" + (row.unsettled ? " unsettled" : "")}>
+              <div className="prov-path mono wrap" title={row.path}>{row.shortPath}</div>
+              {row.runs.map(op => (
+                <div key={op.key} className="prov-op">
+                  <span className="prov-verb">
+                    {op.label}{op.count > 1 ? " ×" + op.count : ""}
+                  </span>
+                  <span className={"prov-status " + op.statusKind} title={op.statusTitle}>
+                    {op.statusLabel}
+                  </span>
+                  {op.tool && <span className="dim">{op.tool}</span>}
+                </div>
+              ))}
+            </div>
+          ))}
+        </>
+      )}
+
+      {commands.length > 0 && (
         <div>
-          <div className="files-head">EXECUTED</div>
-          {files.executed.map(c =>
-            /* keyed by the tool call, not by array position: a command now
-               carries a real identity */
+          <div className="files-head">EXECUTED ({commands.length})</div>
+          {commands.map(c =>
+            /* Commands stay a separate list. A command may well have changed
+               files, but the log never says which, so none is inferred. */
             <div key={c.toolUseId} className={"mono wrap file" + (c.ok ? "" : " bad")}>
               {(c.command || "(command not recorded)").slice(0, 110)}
             </div>)}
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

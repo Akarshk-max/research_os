@@ -398,6 +398,39 @@ async function main(){
     check("repeat snapshots keep one revision and hash",
           stale.same && stale.hashStable && stale.monotonic, JSON.stringify(stale));
 
+    /* ---- the Files tab renders provenance, not bare paths ---- */
+    const filesTab = await cdp.eval(`(async () => {
+      const tab = [...document.querySelectorAll(".tabs button")]
+        .find(b => b.textContent.trim().startsWith("files"));
+      window.__click(tab);
+      await window.__wait(".prov");
+      const rows = [...document.querySelectorAll(".prov")];
+      return {
+        rows: rows.length,
+        paths: rows.map(r => (r.querySelector(".prov-path") || {}).textContent || ""),
+        ops: rows.map(r => [...r.querySelectorAll(".prov-op")].map(o => ({
+          verb: (o.querySelector(".prov-verb") || {}).textContent,
+          status: (o.querySelector(".prov-status") || {}).textContent,
+          kind: (o.querySelector(".prov-status") || {}).className
+        }))),
+        executed: document.querySelectorAll(".files-head").length,
+        text: document.querySelector(".section").textContent
+      };
+    })()`);
+
+    check("the Files tab renders a provenance row", filesTab.rows === 1,
+          "rows=" + filesTab.rows);
+    check("the row names the file the seed session wrote",
+          /made\.txt/.test(filesTab.paths.join(" ")), JSON.stringify(filesTab.paths));
+    check("the operation is shown, not just the path",
+          filesTab.ops[0]?.[0]?.verb === "created", JSON.stringify(filesTab.ops[0]));
+    check("the status is shown alongside it",
+          filesTab.ops[0]?.[0]?.status === "confirmed", JSON.stringify(filesTab.ops[0]));
+    check("the status carries its styling class",
+          /prov-status ok/.test(filesTab.ops[0]?.[0]?.kind || ""),
+          filesTab.ops[0]?.[0]?.kind);
+    check("the Files view shows no raw uuid", !/[0-9a-f]{8}-[0-9a-f]{4}-/.test(filesTab.text));
+
     /* Errors must arrive as rejections carrying their classification, not as
        silently swallowed values. */
     const raised = await cdp.eval(

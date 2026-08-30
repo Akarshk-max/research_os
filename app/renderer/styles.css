@@ -152,6 +152,24 @@ header .auth .auth-line { margin: 0; }
 .act-arg { color: var(--dim); overflow-wrap: anywhere; }
 
 .files-head { color: var(--dim); font-size: 11px; margin: 10px 0 3px; letter-spacing: .06em; }
+
+/* ---------------------------------------------------- file provenance
+   One block per file, its operations beneath it. Reuses the existing panel
+   type scale and status colours rather than introducing a second language. */
+.prov { margin: 0 0 10px; padding-left: 8px; border-left: 2px solid var(--line); }
+/* nothing on this file completed — it must not read as work that was done */
+.prov.unsettled { border-left-color: var(--warn); }
+.prov-path { font-size: 12px; margin-bottom: 2px; }
+.prov-op {
+  display: flex; gap: 8px; align-items: baseline;
+  font-size: 12px; padding: 1px 0;
+}
+.prov-verb { color: var(--fg); min-width: 62px; }
+.prov-status { font-size: 11px; }
+.prov-status.ok      { color: var(--accent); }
+.prov-status.bad     { color: var(--bad); }
+.prov-status.pending { color: var(--warn); }
+.prov-status.warn    { color: var(--warn); }
 .file { font-size: 12px; padding: 1px 0; }
 .file.bad { color: var(--bad); }
 
