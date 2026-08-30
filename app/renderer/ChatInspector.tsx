@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Chat, ChatStatus, CanonicalSession, CanonicalTool,
-              FileRelations, LogicalMessage } from "./types";
+              LogicalMessage } from "./types";
+
+/* The provenance shape the canonical session ships. Rendering it richly is a
+   later milestone; this panel still shows the same three lists. */
+type SessionFiles = CanonicalSession["files"];
 import { buildThread, toolLabel, toolStatus } from "./thread.mjs";
 import type { ThreadItem } from "./thread.mjs";
 
@@ -346,7 +350,7 @@ function Branches({ session, onPick }:
 }
 
 /* -------------------------------------------------------------- files */
-function Files({ files }: { files: FileRelations | null }){
+function Files({ files }: { files: SessionFiles | null }){
   if (!files) return <p className="dim">Loading…</p>;
   const group = (label: string, list: { path: string }[]) =>
     list.length ? (
@@ -368,9 +372,11 @@ function Files({ files }: { files: FileRelations | null }){
       {files.executed?.length ? (
         <div>
           <div className="files-head">EXECUTED</div>
-          {files.executed.map((c, i) =>
-            <div key={i} className={"mono wrap file" + (c.ok ? "" : " bad")}>
-              {c.command.slice(0, 110)}
+          {files.executed.map(c =>
+            /* keyed by the tool call, not by array position: a command now
+               carries a real identity */
+            <div key={c.toolUseId} className={"mono wrap file" + (c.ok ? "" : " bad")}>
+              {(c.command || "(command not recorded)").slice(0, 110)}
             </div>)}
         </div>
       ) : null}

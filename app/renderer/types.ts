@@ -309,6 +309,89 @@ export interface CanonicalTool {
   source: "live" | "committed";
 }
 
+/* File provenance, projected from the canonical tools — one interpretation of
+   what Claude did, regrouped by file. Never filesystem truth. */
+export type FileEvidence = "DIRECT" | "REPORTED";
+export type FileStatus =
+  | "APPLIED"        // ran, succeeded, and Claude recorded it
+  | "FAILED"         // the tool reported an error; nothing changed
+  | "IN_FLIGHT"      // observed live, turn still open
+  | "NOT_RECORDED";  // it really ran; Claude's history has no record
+
+export interface FileOperation {
+  toolUseId: string;
+  callUuid: string | null;
+  resultUuid: string | null;
+  tool: string | null;
+  /** null when the result has not established which operation it was. */
+  operation: "READ" | "MODIFY" | "CREATE" | null;
+  evidence: FileEvidence;
+  status: FileStatus;
+  state: EventState | null;
+  source: "live" | "committed" | null;
+  at: string | null;
+}
+
+export interface FileProvenance {
+  key: string;
+  /** absolute, resolved without touching the disk */
+  path: string;
+  /** exactly as Claude reported it */
+  reportedPath: string;
+  /** set only where an upstream layer already resolved the real path */
+  canonicalPath: string | null;
+  operations: FileOperation[];
+}
+
+export interface CommandRecord {
+  toolUseId: string;
+  callUuid: string | null;
+  toolName: string | null;
+  command: string | null;
+  status: FileStatus;
+  state: EventState | null;
+  ok: boolean;
+  at: string | null;
+}
+
+/* A search Claude ran. Deliberately NOT a FileOperation:
+     a searched path  is not  an operated file
+     a matched name   is not  a file Claude read
+   Rendering these is a later milestone; the data is exposed now. */
+export interface MatchedPath {
+  /** exactly as Claude reported it — often relative */
+  reportedPath: string;
+  /** resolved against the session cwd, without touching the disk */
+  path: string;
+}
+
+export interface CanonicalSearch {
+  toolUseId: string;
+  callUuid: string | null;
+  resultUuid: string | null;
+  kind: "GREP" | "GLOB";
+  tool: string | null;
+  pattern: string | null;
+  /** where the search looked — a directory, a file, or null for the cwd */
+  scope: string | null;
+  scopePath: string | null;
+  glob: string | null;
+  mode: string | null;
+  matchedPaths: MatchedPath[];
+  /** how many names came back */
+  returned: number;
+  /** an explicit total when Claude gave one — never inferred from `returned` */
+  total: number | null;
+  /** true when Claude said the result was incomplete */
+  truncated: boolean;
+  /** matching lines a content-mode Grep returned; not files */
+  matchLines: number | null;
+  status: FileStatus;
+  state: EventState | null;
+  source: "live" | "committed" | null;
+  at: string | null;
+}
+
 export interface CanonicalSession {
   identity: {
     chatId: string; sessionId: string; cwd: string | null;
@@ -329,7 +412,20 @@ export interface CanonicalSession {
     abandoned: { leafUuid: string; length: number; divergesAt: string | null }[];
     forkPoints: string[];
   };
-  files: FileRelations;
+  /* Searches are their own category, like commands — never file operations. */
+  searches: CanonicalSearch[];
+  /* `read`/`modified`/`created` are DERIVED from `operations`, never kept
+     alongside it, so there is one source of truth per session. */
+  files: {
+    files: FileProvenance[];
+    operations: FileOperation[];
+    read: FileProvenance[];
+    modified: FileProvenance[];
+    created: FileProvenance[];
+    executed: CommandRecord[];
+    counts: Record<string, number>;
+    searchCounts: Record<string, number>;
+  };
   liveState: {
     running: boolean; starting: boolean; busy: boolean;
     openTurnId: string | null; lastError: string | null;

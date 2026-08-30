@@ -34,6 +34,8 @@
 
 const { reconcile, CONFIRMED, COMMITTED_ONLY, OBSERVED_NONCOMMITTED,
         TRANSIENT, UNRESOLVED } = require("./reconcile");
+const { fileProvenance, searchProvenance, searchInfoFor } = require("./provenance");
+const { PATH_ARG } = require("./tools");
 
 /* How much of a tool's input is worth carrying. A command or a path
    identifies the call; the rest is the tool's business. */
@@ -94,6 +96,16 @@ function summariseInput(name, input){
   }
   if (typeof input.description === "string") out.description = clip(input.description);
   return Object.keys(out).length ? out : null;
+}
+
+/* The path a tool declared, straight from its input. A tool still in flight
+   has no classified `file` yet, and provenance must not have to wait for one
+   just to know which file is being worked on. No filesystem access. */
+function declaredPath(name, input){
+  const arg = PATH_ARG[name];
+  if (!arg || !input || typeof input !== "object") return null;
+  const v = input[arg];
+  return typeof v === "string" && v ? v : null;
 }
 
 function summariseResult(event){
@@ -234,6 +246,9 @@ function buildCanonicalSession({ chat, view, observed, status, revision = 0 } = 
       at: e.calledAt ?? null,
       completedAt: e.completedAt ?? null,
       file: e.file ?? null,
+      filePath: e.file?.path ?? declaredPath(e.toolName, e.input),
+      /* null for everything that is not Grep/Glob */
+      search: searchInfoFor(e.toolName, e.input, e.structured, e.isError),
       source: "live"
     });
   }
@@ -254,11 +269,19 @@ function buildCanonicalSession({ chat, view, observed, status, revision = 0 } = 
       at: e.calledAt ?? null,
       completedAt: e.completedAt ?? null,
       file: e.file ?? null,
+      filePath: e.file?.path ?? declaredPath(e.toolName, e.input),
+      search: searchInfoFor(e.toolName, e.input, e.structured, e.isError),
       source: "committed"
     });
   }
 
   const toolList = [...tools.values()];
+
+  /* One interpretation, two questions. Both are regroupings of the SAME tool
+     list, so live and committed activity can never disagree — and a searched
+     path can never be mistaken for an operated file. */
+  const provenance = fileProvenance(toolList);
+  const searching = searchProvenance(toolList, { cwd: chat?.cwd ?? view?.cwd ?? null });
 
   /* ------------------------------------------------------------- metadata
      Claude's own title wins; the Research OS name is only a fallback for a
@@ -299,11 +322,22 @@ function buildCanonicalSession({ chat, view, observed, status, revision = 0 } = 
         .map(b => ({ leafUuid: b.leafUuid, length: b.length, divergesAt: b.divergesAt })),
       forkPoints: (view?.branchPoints || []).map(f => f.uuid)
     },
+    /* Searches are a SEPARATE category, like commands. "Claude searched for
+       this file" and "Claude operated on this file" are different facts, and
+       the model refuses to merge them. */
+    searches: searching.searches,
+    /* Projected from the tools above, NOT re-derived from the log. This is
+       what makes a running Edit appear against its file immediately, with the
+       reconciliation state that says how much is actually known. */
     files: {
-      read: view?.files?.read || [],
-      modified: view?.files?.modified || [],
-      created: view?.files?.created || [],
-      executed: view?.files?.executed || []
+      files: provenance.files,
+      operations: provenance.operations,
+      read: provenance.read,
+      modified: provenance.modified,
+      created: provenance.created,
+      executed: provenance.executed,
+      counts: provenance.counts,
+      searchCounts: searching.counts
     },
     liveState: {
       running: !!status?.running,
@@ -320,7 +354,8 @@ function buildCanonicalSession({ chat, view, observed, status, revision = 0 } = 
   session.contentHash = contentHash({
     identity: session.identity, metadata: session.metadata,
     timeline: session.timeline, tools: session.tools,
-    telemetry: session.telemetry, branches: session.branches, files: session.files
+    telemetry: session.telemetry, branches: session.branches,
+    files: session.files, searches: session.searches
   });
   session.revision = revision;
   return session;
